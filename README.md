@@ -136,7 +136,7 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 | 経路 | push の前の検査 | 扱い |
 |---|---|---|
 | 手元の git (`git push`、内部で git push する `gh pr create` など) | pre-push が走る | 共通のフックを入れておく (下の「手元で有効にする」) |
-| Claude Code (手元・web) | pre-push が走る | 雛形の `.claude/` を置く。`push-guard.sh` が、Bash と PowerShell のツールからの push のうち、フックの入っていない環境からのもの・`--no-verify`・決まった形でないものと、API での書き込みを止める。内部で git push する `gh repo create --push` と `git subtree push` も、フックの入った環境かを確かめる |
+| Claude Code (手元・web) | pre-push が走る | 雛形の `.claude/` を置く。`push-guard.sh` が、Bash と PowerShell のツールからの push のうち、フックの入っていない環境からのもの・`--no-verify`・決まった形でないもの・所有者の違う push 先へのものと、API での書き込みを止める。内部で git push する `gh repo create --push` と `git subtree push` も、単独の 1 行であることとフックの入った環境かを確かめる |
 | Claude (Actions、`claude-agent.yml`) | ランナーにフックが無く、action 自身の commit ではフックを切る | push させない (トークンの Contents を Read にし、git push も禁止) |
 | Copilot coding agent (クラウド) | フックが走るか確かめていない | 公開リポジトリには割り当てない |
 | ブラウザでの編集、Contents / Git Data API、`gh api`、MCP の GitHub ツール | 走らない | 使わない。エージェントからは `push-guard.sh` が止める |
@@ -150,11 +150,17 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
   `--tags` / `--follow-tags` だけ (ブランチとの順番は問わない。`git push origin --delete work/old` も通る)。
   `git add ... && git commit ... && git push` のようにつなげたもの、コメントを付けたもの、`2>/dev/null` などは止めるので、push だけを別に実行する。
   `--force` / `-f` と、同じ意味になる `+` で始まる refspec (`git push origin +main`) も止める。
+  `gh repo create --push` と `git subtree push` も、前に代入や `cd` を置かず単独の 1 行で実行する。
 - **既定ブランチの書き換えと削除は確認を求める**: 上の形のうち、既定ブランチ (push 先の `refs/remotes/<remote>/HEAD` と、
   `main` / `master`) への `--force-with-lease` と、`--delete` / `-d` / `:main` での削除は、Claude Code にユーザーへの確認を求める
   (PreToolUse の `permissionDecision: "ask"`)。ルールセットは管理者 (= ユーザーの身元で動く AI) には効かないので、
   「ユーザーがその都度許可したときだけ」という AGENTS.snippet の決まりを、ここで確認の画面にしている。
   bypassPermissions モードや auto モードでこの確認が必ず出るかは、公式の文書に書かれておらず確かめていない。
+- **push 先の所有者**: pre-push は所有者が noxitro でない push 先を検査しない (`enabled.sh`)。そのため、origin が
+  noxitro のリポジトリから、ほかの所有者の URL やリモート (`git push https://github.com/someone/x.git`、`git push fork`) へ
+  push するものは止める。検査してよい push 先なら、人がそのリポジトリで `git config nox.hooks true` にする。
+  origin があり、origin も push 先も noxitro のものでなければ (公開リポジトリを clone した人の push)、共通のフックの対象外なので何も確かめずに通す。
+  ただし共通のフック (本体) が入っていない環境では、ここへ来る前に入口が push を止める (下の「入口と本体」)。
 - **常に止めるもの**: `git send-pack`、`git lfs push`、`gh api` での contents / git への書き込み。
   `gh api` は宛先 (`/contents/` か `/git/` を含むか) とメソッドで見る。`-X GET` と明示した読み取りや、
   本文・ほかのコマンドに同じ文字列が出てくるだけのものは止めない。

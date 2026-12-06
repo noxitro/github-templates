@@ -184,6 +184,35 @@ for c in "gh api repos/o/r/contents/README.md -f ref=main -X GET" \
   run allow Bash "$c"
 done
 
+# 引用符の中にコマンド置換や空白がある宛先でも、/contents/・/git/ への書き込みは止める
+for c in 'gh api "repos/$(gh repo view --json nameWithOwner -q .nameWithOwner)/contents/a.txt" -X PUT -f message=m' \
+         'gh api "repos/o/r/contents/docs/my file.md" -X PUT -f message=m' \
+         "gh api 'repos/o/r/contents/my file.md' --method PUT --input f.json" \
+         'gh api "/repos/o/r/git/refs/heads/$(git branch --show-current)" -X PATCH -f sha=abc'; do
+  run deny Bash "$c"
+done
+for c in 'gh api "repos/o/r/contents/docs/my file.md" --jq .sha' \
+         'git commit -m "docs: move a/contents/b; then git push later"' \
+         'gh pr create --title x --body "see repos/o/r/contents/a b.md # then git push"'; do
+  run allow Bash "$c"
+done
+# 値を取る git のオプション、${...} の中の #、-c の後の --、su -c などで push を見落とさない
+for c in "git --attr-source HEAD push --no-verify origin x" "git --super-prefix x/ push --no-verify" \
+         'echo ${x:-a #b}; git push --no-verify origin main' 'echo ${x/ # /}; git push --no-verify' \
+         'bash -c -- "git push --no-verify"' 'su -c "git push --no-verify"' \
+         "fish -c 'git push --no-verify'" "script -qc 'git push --no-verify' /dev/null"; do
+  run deny Bash "$c"
+done
+# 内部で git push するものも単独の 1 行で (確かめる環境・場所と、実際に push する環境・場所をそろえる)
+for c in "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git subtree push --prefix=x origin main" \
+         "cd ../other && git subtree push --prefix=x origin main" "cd ../other && gh repo create foo --source=. --push" \
+         "git config core.hooksPath /dev/null; gh repo create foo --source=. --push" \
+         "sudo git subtree push --prefix=x origin main"; do
+  run deny Bash "$c"
+done
+run allow Bash "git subtree push -P x origin main"
+run allow Bash "gh repo create foo --source=. --public --push 2>&1"
+
 # 実効の設定で止まること
 git -C "$T" config core.hooksPath "$T/nowhere"; run deny Bash "git push origin x"
 run deny Bash "gh repo create foo --public --source=. --push"; run deny Bash "git subtree push --prefix=x origin main"
@@ -197,6 +226,49 @@ git -C "$T" config nox.hooks false; run deny Bash "git push origin x"; git -C "$
   run deny Bash "git push origin x"
   [ "$fails" -eq "$before" ]
 ) || fails=$((fails + 1))
+
+# push 先の所有者: pre-push は所有者の違う push 先を検査しないので、自分のリポジトリからほかの所有者へは止める
+git -C "$T" remote add fork https://github.com/someone-else/example
+for c in "git push https://github.com/someone-else/example.git HEAD:main" "git push git@github.com:someone-else/example.git main" \
+         "git push fork work/x" "git subtree push --prefix=x fork main" "gh repo create someone-else/foo --source=. --push"; do
+  run deny Bash "$c"
+done
+run allow Bash "git push https://github.com/noxitro/other.git work/x"
+git -C "$T" config branch.work.pushRemote fork
+git -C "$T" checkout -q -b work 2>/dev/null || git -C "$T" switch -q -c work 2>/dev/null
+run deny Bash "git push"
+git -C "$T" config --unset branch.work.pushRemote
+run allow Bash "git push"
+# nox.hooks = true なら pre-push が検査するので通す
+git -C "$T" config nox.hooks true; run allow Bash "git push fork work/x"; git -C "$T" config --unset nox.hooks
+# このリポジトリも push 先もほかの人のもの (clone した人の push) は、本体の検査をせずに通す
+git -C "$T" remote set-url origin https://github.com/someone-else/example
+git -C "$T" config nox.hooks false
+run allow Bash "git push origin work/x"
+run deny Bash "git push https://github.com/noxitro/example.git work/x"
+git -C "$T" config --unset nox.hooks
+# 共通のフックが入っていなければ、本体へ行く前に入口が止める
+git -C "$T" config --unset core.hooksPath
+GIT_CONFIG_GLOBAL=/dev/null run deny Bash "git push origin work/x"
+git -C "$T" config core.hooksPath "$HOOKS"
+git -C "$T" remote set-url origin https://github.com/noxitro/example
+git -C "$T" remote remove fork
+# pushurl が複数あれば、どれか 1 つでもほかの所有者なら止める
+git -C "$T" remote set-url --add --push origin https://github.com/noxitro/example
+git -C "$T" remote set-url --add --push origin https://github.com/someone-else/mirror
+run deny Bash "git push origin work/x"; run deny Bash "git push"
+git -C "$T" config --unset-all remote.origin.pushurl
+# origin が無いリポジトリ: リモートが 1 つだけなら git push はそこへ行く。ほかの所有者への push は clone した人のものとして通さない
+git -C "$T" remote rename origin upstream
+run allow Bash "git push"
+git -C "$T" remote set-url upstream https://github.com/someone-else/example
+run deny Bash "git push"
+git -C "$T" remote remove upstream
+for c in "git push https://github.com/someone-else/x.git main" "gh repo create someone-else/foo --private --source=. --push"; do
+  run deny Bash "$c"
+done
+run allow Bash "gh repo create foo --private --source=. --push"
+git -C "$T" remote add origin https://github.com/noxitro/example
 
 # Python が使えない環境では、push に関係しうる入力を止める (読めないのに通さない)。
 # 失敗するだけの python3 / python を PATH の先頭に置いて試す。
