@@ -1,0 +1,122 @@
+#!/bin/bash
+# 非公開リポジトリの名前の検査 (git-hooks/private_repos.py・claude-hooks/name-guard.py・pre-push) の回帰テスト。
+# self-check から呼ぶ。手元でも bash tests/private-repos.sh で動く。gh は使わない (一覧は import で作る)。
+set -uo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+G="$ROOT/templates/.claude/hooks/push-guard.sh"
+PY=$(command -v python3 >/dev/null 2>&1 && python3 -c 'import json' 2>/dev/null && echo python3 || echo python)
+T=$(mktemp -d)
+trap 'rm -rf -- "$T"' EXIT
+native() { (cd "$1" && { pwd -W 2>/dev/null || pwd; }); }
+export HOME="$T/home" NOX_PRIVATE_REPOS_NO_SYNC=1
+mkdir -p "$HOME"
+NOX_PRIVATE_REPOS="$(native "$T")/private-repos.sha256"
+export NOX_PRIVATE_REPOS
+printf '%s\n' noxitro/secret-repo noxitro/solo Noxitro/My.App | "$PY" "$ROOT/git-hooks/private_repos.py" import
+if grep -qi 'secret\|solo' "$T/private-repos.sha256"; then
+  echo "FAIL: キャッシュに名前が平文で入っている" >&2
+  exit 1
+fi
+
+fails=0
+ok() { printf 'ok   %s\n' "$1"; }
+ng() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+
+# 照合 (private_repos.py check)
+check() {
+  exp=$1 target=$2 text=$3
+  if printf '%s' "$text" | "$PY" "$ROOT/git-hooks/private_repos.py" check --target "$target" 2>/dev/null; then got=pass; else got=hit; fi
+  [ "$got" = "$exp" ] && ok "check $got [$target] $text" || ng "check $got (want $exp) [$target] $text"
+}
+check hit  noxitro/public "see secret-repo for details"
+check hit  noxitro/public "SECRET-REPO の確認"
+check hit  noxitro/public "https://github.com/noxitro/secret-repo/pull/3"
+check hit  noxitro/public "\`noxitro/secret-repo.git\`"
+check hit  noxitro/public "my-secret-repo-v2"
+check hit  noxitro/public "noxitro/solo"
+check hit  noxitro/public "my.app で試した"
+check pass noxitro/public "solo で試した"
+check pass noxitro/public "secret repo (空白区切りは別の語)"
+check pass noxitro/public "secretrepo"
+check pass noxitro/public "someone/solo"
+check pass noxitro/secret-repo "noxitro/solo と secret-repo"
+check pass https://github.com/noxitro/secret-repo.git "noxitro/solo"
+check hit  "" "secret-repo"
+
+# name-guard (push-guard の入口から)
+git -C "$T" init -q repo
+git -C "$T/repo" remote add origin https://github.com/noxitro/example
+git -C "$T/repo" config core.hooksPath "$(native "$ROOT/git-hooks")"
+CWD=$(native "$T/repo")
+run() {
+  exp=$1 tool=$2 input=$3
+  json=$("$PY" -c '
+import json,sys
+tool,inp,cwd=sys.argv[1:4]
+ti=json.loads(inp) if tool.startswith("mcp__") else {"command":inp}
+print(json.dumps({"tool_name":tool,"tool_input":ti,"cwd":cwd}))' "$tool" "$input" "$CWD")
+  out=$(printf '%s' "$json" | (cd "$T/repo" && bash "$G") 2>&1); rc=$?
+  got=allow; [ "$rc" -eq 2 ] && got=deny; { [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; } && got="error($rc)"
+  if [ "$got" = "$exp" ]; then ok "guard $got $tool $(printf '%s' "$input" | head -1)"; else ng "guard $got (want $exp) $tool $input
+     $out"; fi
+}
+printf '確認には secret-repo を使った\n' > "$T/body.md"
+printf '確認には非公開リポジトリ 1 つを使った\n' > "$T/clean.md"
+B=$(native "$T")/body.md
+C=$(native "$T")/clean.md
+run deny Bash "gh pr create --title t --body 'secret-repo で確認した'"
+run deny Bash "gh pr edit 3 --repo noxitro/public --body-file $B"
+run deny Bash "gh pr create -F $B"
+run allow Bash "gh pr edit 3 --repo noxitro/public --body-file $C"
+run allow Bash "gh pr create --repo noxitro/secret-repo --body 'noxitro/solo と同じ'"
+run allow Bash "gh pr view 3 --repo noxitro/secret-repo"
+run allow Bash "gh pr list --search secret-repo"
+run deny Bash "gh issue comment 5 --body \"see noxitro/solo\""
+run deny Bash "$(printf 'gh pr create --body-file - <<EOF\nsecret-repo\nEOF')"
+run deny Bash "gh api repos/noxitro/public/issues/1/comments -f body='secret-repo'"
+run allow Bash "gh api repos/noxitro/secret-repo/issues/1/comments -f body='secret-repo'"
+run allow Bash "gh api repos/noxitro/public/issues -q '.[].title'"
+run deny Bash "gh api graphql -f query='mutation { x(body: \"secret-repo\") }'"
+run deny Bash "gh repo create noxitro/new-thing --public --description 'fork of secret-repo'"
+run allow Bash "gh repo create noxitro/new-thing --private --description 'fork of secret-repo'"
+run deny Bash "gh release create v1 --notes 'from secret-repo'"
+run allow Bash "echo secret-repo"
+run allow Bash "git commit -m 'secret-repo'"
+run deny mcp__github__create_pull_request '{"owner":"noxitro","repo":"public","title":"t","body":"secret-repo"}'
+run allow mcp__github__create_pull_request '{"owner":"noxitro","repo":"secret-repo","title":"t","body":"noxitro/solo"}'
+run allow mcp__github__get_pull_request '{"owner":"noxitro","repo":"public","body":"secret-repo"}'
+run deny mcp__github__add_issue_comment '{"owner":"noxitro","repo":"public","issue_number":1,"body":"noxitro/solo"}'
+
+# pre-push (公開の push 先だけ止める)
+P="$T/pp"
+git init -q "$P"
+git -C "$P" config nox.hooks true
+git -C "$P" config user.name Tester
+git -C "$P" config user.email tester@users.noreply.github.com
+git -C "$P" config core.hooksPath /dev/null
+printf 'safe\n' > "$P/a.txt"
+git -C "$P" add a.txt
+git -C "$P" commit -qm 'see secret-repo'
+tip=$(git -C "$P" rev-parse HEAD)
+zero=0000000000000000000000000000000000000000
+mkdir -p "$T/bin"
+printf '#!/bin/sh
+exit 0
+' > "$T/bin/gitleaks"
+chmod +x "$T/bin/gitleaks"
+push() {
+  exp=$1 url=$2
+  if printf 'refs/heads/main %s refs/heads/main %s\n' "$tip" "$zero" |
+    (cd "$P" && PATH="$T/bin:$PATH" GITHUB_ACTIONS=true LOCALAPPDATA="$T" sh "$ROOT/git-hooks/pre-push" origin "$url") > "$T/out" 2>&1; then
+    got=pass
+  else
+    got=block
+  fi
+  if [ "$got" = block ] && ! grep -q 'の名前 (公開リポジトリへの push)' "$T/out"; then got="block(他の理由)"; fi
+  [ "$got" = "$exp" ] && ok "pre-push $got $url" || { ng "pre-push $got (want $exp) $url"; sed 's/^/     /' "$T/out"; }
+}
+push block https://github.com/noxitro/public
+push pass https://github.com/noxitro/secret-repo.git
+
+echo
+[ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }

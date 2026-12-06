@@ -108,7 +108,7 @@ CI のジョブ名はリポジトリごとに違うので、テンプレート�
 |---|---|
 | pre-commit | user.email が noreply か / ステージした内容 (`scan.sh` と gitleaks) / 改行の混在と BOM を直す (`fix-format.py`、止めない) |
 | commit-msg | コミットメッセージに外部資料の名前・所属組織の文脈を示す語が無いか |
-| pre-push | push する各コミットが追加・変更したファイル・コミットとタグのメタデータ・作成者とコミッターのメールアドレス・gitleaks |
+| pre-push | push する各コミットが追加・変更したファイル・コミットとタグのメタデータ・作成者とコミッターのメールアドレス・gitleaks。push 先が公開なら、非公開リポジトリの名前も |
 
 `scan.sh` が見るもの: 秘密情報 (鍵・トークン・接続文字列・Discord の Webhook URL)、
 個人情報 (ローカル絶対パス・個人メール・このマシンのユーザー名とホスト名。ユーザー名とホスト名は手元でだけ見る。CI で取れるのはランナーのもので、依存のパスに誤って当たるため)、
@@ -141,7 +141,7 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 | Copilot coding agent (クラウド) | フックが走るか確かめていない | 公開リポジトリには割り当てない |
 | ブラウザでの編集、Contents / Git Data API、`gh api`、MCP の GitHub ツール | 走らない | 使わない。エージェントからは `push-guard.sh` が止める |
 | マージボタン (squash のメッセージ)、Dependabot、GITHUB_TOKEN で push するワークフロー | 走らない | 中身は PR の段階で手元から push したもの。メッセージは手で確かめる |
-| PR・Issue の本文とコメント、Release、Gist | push ではない | フックの対象外。書く前に人が確かめる |
+| PR・Issue の本文とコメント、Release、Gist | push ではない | git のフックの対象外。エージェントが `gh` と MCP の GitHub ツールで書くものは、`push-guard.sh` が非公開リポジトリの名前だけを見る (下の「非公開リポジトリの名前」)。それ以外は書く前に人が確かめる |
 
 `push-guard.sh` と `permissions.deny` は事故を防ぐためのもので、わざと抜けようとするエージェントへの境界ではない
 (たとえばスクリプトに書いてから実行する push、git の alias、変数に入れてから `eval` するコマンド、GraphQL でのコミットは見ていない)。
@@ -174,7 +174,7 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 - **MCP**: `push_files` / `create_or_update_file` / `create_commit` / `commit_files` はどのサーバーのものでも止める。
   ほかのサーバーにもある名前の `delete_file` / `update_file` は、サーバー名に `github` を含むときだけ止める
   (サーバー名が ID になっている GitHub の接続では、この 2 つは止まらない)。
-- Bash・PowerShell・MCP のすべての呼び出しで走るが、push などの語を含まない入力は Python を起動せずに抜ける。
+- Bash・PowerShell・MCP のすべての呼び出しで走るが、push などの語も `gh ` も含まない Bash・PowerShell の入力は Python を起動せずに抜ける。
 - Python (`python3` か `python`。pre-push と同じ) が無い環境では、push に関係しうる入力をすべて止める (判定できないまま通さない)。
 - `permissions.deny` は core.hooksPath と nox.hooks を書き換える `git config` (`--unset` を含む) を止める (読むのは止めない)。
   共有の clone (`~/.config/nox/`) をファイル編集のツールで書き換えるのも止める (`Edit(...)` の規則。Write も含む。Bash 経由の書き換えは止まらない)。
@@ -193,6 +193,24 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
   1 回あたり 0.2 秒ほどかかる (Windows の Git Bash で実測)。本体で検査を足したときに、入口を配り直さずに済ませるため。
 - **効かない場面**: Claude Code on the web の複数リポジトリのセッションと、プロジェクトのスレッドでは、
   リポジトリの `.claude/settings.json` のフックと permissions が読まれないので、push-guard も session-start も動かない。
+
+### 非公開リポジトリの名前
+
+非公開リポジトリの名前が、公開されるところに出るのを止める (`git-hooks/private_repos.py`)。
+
+- **一覧**: gh で取る (`gh repo list noxitro --visibility private`。ほかの持ち主も見るなら `NOX_PRIVATE_REPO_OWNERS` に足す)。
+  手元の `~/.config/nox/private-repos.sha256` にハッシュだけで置き (場所は `NOX_PRIVATE_REPOS`)、1 日たつと取り直す。
+  名前はこのリポジトリには、平文でもハッシュでも置かない。gh が無い・ログインしていない環境 (CI、gh の無いクラウドのセッション) では検査しない。
+  手で取り直すときは `python git-hooks/private_repos.py sync --force`。
+- **見るところ**: pre-push (push 先が公開のとき、ファイルとコミットメッセージ) と、Claude Code の `push-guard.sh`
+  (`gh` の `pr` / `issue` の create・edit・comment・review・merge、`release` / `gist` / `label` の create・edit、`repo` の create・edit、
+  `gh api` の書き込み。コマンドの全文と `--body-file` などで渡したファイル。MCP の GitHub ツールのうち書くもの)。
+  宛先が非公開リポジトリなら見ない。宛先は `--repo`、`gh api` の `repos/<owner>/<name>`、MCP の owner と repo、
+  どれも無ければ作業ディレクトリの origin。分からない宛先 (`gh api graphql`、gist など) は公開として扱う。
+- **照合**: `<owner>/<name>` の形 (URL の一部を含む) はどの名前でも見る。名前だけ (`foo-bar` など) は、区切り (`-` `_` `.`) を含む名前に限る。
+  区切りの無い 1 語の名前は普通の単語と見分けられないので、`<owner>/<name>` の形でしか止まらない。大文字と小文字は区別しない。
+- 名前が見つかったら一覧を一度取り直してから判断する (作ったばかりの非公開リポジトリを、公開と誤って止めないため)。
+- 誤検出で止まったら、名前を「非公開リポジトリ」のような一般的な言葉に書き換える。
 
 CI の Secret scan が手元より狭いところ: このマシンのユーザー名とホスト名 (CI ではランナーのものになる)、
 手元にだけ置く非公開リスト (`private-names.sha256`・`private-terms.txt`) は見ない。
@@ -216,6 +234,7 @@ pre-push は、Python または gitleaks が無いと push を止める。ファ
 | `private-names.sha256` | 外部資料の名前 (ハッシュ) | `check-external-names.py` (`--add-private` で追記) |
 | `private-terms.txt` | 所属組織の文脈を示す語 (平文) | `check-external-names.py` |
 | `org-context-allowed.txt` | 所属組織の文脈を書いてよい非公開リポジトリ (`<owner>/<repo>`、1 行 1 つ)。載せたリポジトリでは上の語の検査だけを外す | `enabled.sh` (場所は `NOX_ORG_CONTEXT_ALLOWED` で変えられる) |
+| `private-repos.sha256` | 非公開リポジトリの名前 (ハッシュ。gh から自動で作る) | `private_repos.py` (pre-push・`push-guard.sh`) |
 | `publish-gate.txt` | 非公開リポジトリを経由させる公開リポジトリと経由先 (`<公開> <非公開> <置き場> [<レビュー記録の置き場>]`) | `publish-gate.sh` (場所は `NOX_PUBLISH_GATE`) |
 
 `org-context-allowed.txt` に載せる前に、GitHub でそのリポジトリが private であることを確かめる。
