@@ -187,6 +187,49 @@ if [ -n "$REAL_GITLEAKS" ]; then
   }
 fi
 
+# Files the pushed commits do not touch are not rescanned: an already-published file must not block
+# unrelated pushes, and large repositories must not rescan their whole tree on every push.
+git checkout -q --detach "$base"
+printf 'name=%s@%s\n' legacy gmail.com > legacy.txt
+git add legacy.txt
+git commit -qm legacy
+legacy=$(git rev-parse HEAD)
+printf 'more\n' > other.txt
+git add other.txt
+git commit -qm unrelated
+run_hook "$(git rev-parse HEAD)" "$legacy" > "$T/out" 2>&1 || {
+  cat "$T/out" >&2
+  echo "FAIL: an untouched, already-published file blocked the push" >&2
+  exit 1
+}
+# Changing that file again is scanned.
+printf 'name=%s@%s\nmore\n' legacy gmail.com > legacy.txt
+git add legacy.txt
+git commit -qm "touch legacy"
+if run_hook "$(git rev-parse HEAD)" "$legacy" > "$T/out" 2>&1; then
+  echo "FAIL: a changed file was not scanned" >&2
+  exit 1
+fi
+grep -q '\[PERSONAL\]' "$T/out"
+# A file that only the merge commit itself adds (not any merged commit) is scanned too.
+git checkout -q --detach "$legacy"
+git checkout -q -b side
+git commit -q --allow-empty -m side
+side=$(git rev-parse HEAD)
+git checkout -q --detach "$legacy"
+git commit -q --allow-empty -m mainline
+git merge -q --no-ff --no-commit "$side" > /dev/null 2>&1
+printf 'name=%s@%s\n' merged gmail.com > merged.txt
+git add merged.txt
+git commit -qm merge
+merge=$(git rev-parse HEAD)
+if printf 'refs/heads/main %s refs/heads/main %s\n' "$merge" "$legacy" |
+  "$SH" "$ROOT/git-hooks/pre-push" origin https://github.com/noxitro/example > "$T/out" 2>&1; then
+  echo "FAIL: a file brought in by a merge was not scanned" >&2
+  exit 1
+fi
+grep -q 'merged.txt' "$T/out"
+
 # Shallow histories cannot be safely enumerated.
 git rev-parse HEAD > .git/shallow
 if run_hook "$empty" "$base" > "$T/out" 2>&1; then

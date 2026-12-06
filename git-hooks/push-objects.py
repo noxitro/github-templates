@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""List every path/blob and metadata object in a push range for scan.sh."""
+"""List the files each commit in a push range adds or changes, and the commit/tag objects, for scan.sh."""
 
 import re
 import subprocess
@@ -26,14 +26,31 @@ def main() -> int:
     pairs: set[tuple[bytes, bytes]] = set()
     for commit in commits:
         pairs.add((b"@commit/" + commit, commit))
-        tree = git("ls-tree", "-r", "-z", "--full-tree", commit.decode("ascii"))
-        for entry in tree.split(b"\0"):
-            if not entry:
-                continue
-            metadata, path = entry.split(b"\t", 1)
-            _, kind, oid = metadata.split(b" ", 2)
-            if kind != b"blob":
-                continue
+
+    # 各コミットが親から追加・変更したファイルだけを見る (最初のコミットは全部、マージは親ごと)。
+    # 途中のコミットで入れて次で消したファイルも、入れたコミットの変更として拾える。
+    # 全ツリーを見ると、push と無関係な既存ファイルで止まり、大きいリポジトリでは時間もかかる。
+    if commits:
+        out = subprocess.run(
+            ["git", "diff-tree", "--stdin", "-r", "-z", "--root", "-m", "--no-renames", "--diff-filter=AMT"],
+            input=b"\n".join(commits) + b"\n", check=True, stdout=subprocess.PIPE).stdout
+        fields = out.split(b"\0")
+        i = 0
+        while i < len(fields):
+            field = fields[i]
+            i += 1
+            if not field.startswith(b":"):
+                continue  # コミットの見出し (または末尾の空要素)
+            if i >= len(fields):
+                raise ValueError("変更の一覧を読み取れません")
+            path = fields[i]
+            i += 1
+            meta = field[1:].split(b" ")
+            if len(meta) != 5:
+                raise ValueError("変更の一覧を読み取れません")
+            new_mode, oid = meta[1], meta[3]
+            if new_mode == b"160000":
+                continue  # サブモジュール (別リポジトリのコミット)
             if b"\t" in path or b"\n" in path or b"\r" in path:
                 raise ValueError("タブまたは改行を含むパスは検査できません")
             pairs.add((path, oid))
