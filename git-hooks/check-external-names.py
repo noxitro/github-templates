@@ -256,7 +256,7 @@ def scan_text(label: str, text: str, checks: Checks) -> int:
 
 
 def iter_blobs(pairs: list[tuple[str, str]]) -> Iterator[tuple[str, bytes]]:
-    """git cat-file --batch 1 本で順に読む。
+    """git cat-file --batch 1 本で blob と commit / tag を順に読む。
 
     出力は 1 blob ずつ読み出して手放すので、初回 push で全ファイルが流れてきても
     同時に抱えるのは 1 blob 分だけになる。上限を超える blob は読み飛ばして本文を持たない。
@@ -289,9 +289,9 @@ def iter_blobs(pairs: list[tuple[str, str]]) -> Iterator[tuple[str, bytes]]:
             truncated = True
             break
         if len(header) < 3 or header[1] == b"missing":
-            continue
+            raise RuntimeError(f"オブジェクトを読み取れない: {path}")
         size = int(header[2])
-        if header[1] != b"blob" or size > MAX_BYTES:
+        if header[1] not in (b"blob", b"commit", b"tag") or size > MAX_BYTES:
             # 本文は持たずに読み飛ばす。途中で出力が尽きたら (git の異常終了) 抜ける。
             while size > 0:
                 chunk = out.read(min(size, 1 << 20))

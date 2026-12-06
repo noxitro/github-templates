@@ -4,7 +4,8 @@
 #
 # 標準入力から "<path>\t<blob-ish>" を 1 行ずつ受け取る。blob-ish は
 # git cat-file にそのまま渡せる形 (pre-commit なら ":path"、pre-push なら
-# "<sha>:path")。検出したら理由を表示して終了コード 1 を返す。
+# "<sha>:path" または object ID)。commit / tag のメタデータも検査できる。
+# 検出したら理由を表示して終了コード 1 を返す。
 #
 # 初回 push では数千ファイルが流れてくるので、中身の検査は
 # git cat-file --batch 一発にまとめてある。何か見つかったときだけ、
@@ -13,9 +14,9 @@
 # 誤検出を握り潰したいときは .githooks-allow に 1 行 1 パスで書く。
 set -u
 
-ROOT=$(git rev-parse --show-toplevel)
+ROOT=$(git rev-parse --show-toplevel) || { echo "scan.sh: リポジトリを確認できない" >&2; exit 1; }
 ALLOW="$ROOT/.githooks-allow"
-TMP=$(mktemp -d)
+TMP=$(mktemp -d) || { echo "scan.sh: 一時ディレクトリを作成できない" >&2; exit 1; }
 trap 'rm -rf "$TMP"' EXIT INT TERM
 FOUND=0
 MAX_BYTES=$((5 * 1024 * 1024))
@@ -89,28 +90,38 @@ done < "$TMP/in.txt"
 [ -s "$TMP/objs.txt" ] || { [ "$FOUND" -eq 0 ] && exit 0; }
 
 # --- 2. サイズ (batch-check 一発) -------------------------------------------
-cut -f2 "$TMP/objs.txt" | git cat-file --batch-check='%(objectname) %(objecttype) %(objectsize)' 2>/dev/null \
-  | paste -d'\t' - "$TMP/objs.txt" 2>/dev/null \
+if ! cut -f2 "$TMP/objs.txt" | git cat-file --batch-check='%(objectname) %(objecttype) %(objectsize)' > "$TMP/check.txt"; then
+  echo "scan.sh: オブジェクトを確認できない" >&2
+  exit 1
+fi
+if grep -q ' missing$' "$TMP/check.txt"; then
+  echo "scan.sh: 検査対象のオブジェクトが見つからない" >&2
+  exit 1
+fi
+paste -d'\t' "$TMP/check.txt" "$TMP/objs.txt" \
   | while IFS="$(printf '\t')" read -r info path _obj; do
       set -- $info
-      [ "${2:-}" = "blob" ] || continue
+      case "${2:-}" in blob|commit|tag) ;; *) echo "scan.sh: 未対応のオブジェクト: $path" >&2; exit 1 ;; esac
       [ "${3:-0}" -gt "$MAX_BYTES" ] || continue
       printf '%s\t%s\n' "$path" "$3"
-    done > "$TMP/big.txt"
+    done > "$TMP/big.txt" || exit 1
 while IFS="$(printf '\t')" read -r path size; do
   [ -n "$path" ] || continue
   note SIZE "$path" "$((size / 1024)) KB — 上限 $((MAX_BYTES / 1024)) KB を超過。成果物の混入を疑うこと"
 done < "$TMP/big.txt"
 
 # --- 3. 中身 (まず全体を一度だけ走査する) -----------------------------------
-cut -f2 "$TMP/objs.txt" | git cat-file --batch 2>/dev/null > "$TMP/blobs.bin"
+cut -f2 "$TMP/objs.txt" | git cat-file --batch > "$TMP/blobs.bin" || {
+  echo "scan.sh: オブジェクトを読み取れない" >&2
+  exit 1
+}
 if grep -a -q -E "$SECRET_RE|$PERSONAL_RE|$NDA_RE" "$TMP/blobs.bin" \
    || grep -a -q -i -E "$LICENSE_RE" "$TMP/blobs.bin" \
    || grep -a -i -E "$COPYRIGHT_RE" "$TMP/blobs.bin" | grep -a -q -v -i -E "$OWN_COPYRIGHT_RE" \
    || { [ -n "$LOCAL_RE" ] && grep -a -q -i -E "$LOCAL_RE" "$TMP/blobs.bin"; }; then
   # ここに来るのは異常時だけなので、個別に読み直して場所を特定する。
   while IFS="$(printf '\t')" read -r path obj; do
-    body=$(git cat-file blob "$obj" 2>/dev/null) || continue
+    body=$(git cat-file -p "$obj") || { echo "scan.sh: $path を読み取れない" >&2; exit 1; }
     hit=$(printf '%s' "$body" | grep -a -o -E "$SECRET_RE" 2>/dev/null | head -1)
     [ -n "$hit" ] && note SECRET "$path" "$(printf '%s' "$hit" | cut -c1-40)…"
     hit=$(printf '%s' "$body" | grep -a -o -E "$PERSONAL_RE" 2>/dev/null | head -1)

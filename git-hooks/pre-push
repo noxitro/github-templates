@@ -7,8 +7,9 @@ DIR=$(dirname "$0")
 . "$DIR/chain.sh"
 # 標準入力 (push する ref の一覧) は検査とリポジトリ固有のフックの両方に渡すので、先に保存する。
 REFS=$(mktemp) || exit 1
-trap 'rm -f "$REFS"' EXIT INT TERM
-cat > "$REFS"
+OBJECTS=$(mktemp) || { rm -f "$REFS"; exit 1; }
+trap 'rm -f "$REFS" "$OBJECTS"' EXIT INT TERM
+cat > "$REFS" || { echo "pre-push: ref の一覧を読み取れない" >&2; exit 1; }
 if ! nox_hooks_enabled "${2:-}"; then
   nox_run_local_hook pre-push "$@" < "$REFS"
   exit $?
@@ -32,33 +33,39 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
   # 非公開リポジトリを経由しない公開を止める (publish-gated.txt か手元の publish-gate.txt に載った公開リポジトリだけ)。
   sh "$DIR/publish-gate.sh" "${2:-}" "$local_sha" "$remote_sha" || status=1
 
-  if [ "$remote_sha" = "$ZERO" ]; then
-    # 新規ブランチ。既に push 済みのものを除いた範囲だけ見る。
-    range=$(git rev-list "$local_sha" --not --remotes | tail -1)
-    [ -n "$range" ] && range="$range^..$local_sha" || range="$local_sha"
-    files=$(git diff --name-only "$range" 2>/dev/null || git ls-tree -r --name-only "$local_sha")
+  # 新規 ref は、push 先と同じリモートの既定ブランチ (refs/remotes/<remote>/HEAD) から辿れるコミットだけを
+  # 公開済みとして除き、残りの到達できる全履歴を検査する。ほかのリモートやほかのブランチの remote-tracking ref は
+  # 信用しない (非公開リポジトリのものかもしれない)。既定ブランチが分からない (URL へ直接 push した、
+  # refs/remotes/<remote>/HEAD が無い) ときは全履歴を見る。
+  base=$remote_sha
+  if [ "$remote_sha" = "$ZERO" ] && [ -n "${1:-}" ] &&
+     published=$(git rev-parse -q --verify "refs/remotes/$1/HEAD^{commit}" 2>/dev/null); then
+    base=$published
+  fi
+
+  if ! "$PY" "$DIR/push-objects.py" "$local_sha" "$base" > "$OBJECTS"; then
+    echo "pre-push: 検査範囲を取得できないので push を止めた" >&2
+    status=1
+    continue
+  fi
+
+  if [ "$base" = "$ZERO" ]; then
+    range=$local_sha
   else
-    files=$(git diff --name-only "$remote_sha..$local_sha")
+    range="$base..$local_sha"
   fi
 
   # コミットメッセージに外部資料の名前が無いか。--no-verify で commit-msg を
   # 飛ばしていても、公開される前にここで止める。
-  if [ -n "$PY" ]; then
-    if [ "$remote_sha" = "$ZERO" ]; then
-      "$PY" "$DIR/check-external-names.py" --commits "$local_sha" --not --remotes || status=1
-    else
-      "$PY" "$DIR/check-external-names.py" --commits "$remote_sha..$local_sha" || status=1
-    fi
-  fi
+  "$PY" "$DIR/check-external-names.py" --commits "$range" || status=1
 
   # 作成者・コミッターのメールアドレスはコミットに残って公開される。許すものを列挙し
   # (GitHub の個人用 noreply と、GitHub・Claude がマージやクラウドのセッションで使う noreply)、
   # それ以外なら止める。部分一致だと noreply.taro@example.jp のようなものまで通る。
-  # 範囲が取れない (前回 push したコミットが手元に無い) ときは飛ばす。ci-try は範囲全体を見る。
-  if [ "$remote_sha" = "$ZERO" ]; then
-    emails=$(git log --format='%ae%n%ce' "$local_sha" --not --remotes 2>/dev/null)
-  else
-    emails=$(git log --format='%ae%n%ce' "$remote_sha..$local_sha" 2>/dev/null)
+  if ! emails=$(git log --format='%ae%n%ce' "$range"); then
+    echo "pre-push: コミットのメールアドレスを検査できないので push を止めた" >&2
+    status=1
+    continue
   fi
   bad=$(printf '%s\n' "$emails" | grep -v -i -E '@users\.noreply\.github\.com$|^noreply@(github|anthropic)\.com$|^$' | sort -u)
   if [ -n "$bad" ]; then
@@ -68,22 +75,11 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
     status=1
   fi
 
-  [ -n "$files" ] || continue
-  echo "pre-push: $(printf '%s\n' "$files" | wc -l) ファイルを検査中…" >&2
-  printf '%s\n' "$files" |
-    while IFS= read -r p; do
-      [ -n "$p" ] || continue
-      git cat-file -e "$local_sha:$p" 2>/dev/null && printf '%s\t%s:%s\n' "$p" "$local_sha" "$p"
-    done |
-    sh "$DIR/scan.sh" || status=1
+  echo "pre-push: $(wc -l < "$OBJECTS") 件のファイルとメタデータを検査中…" >&2
+  sh "$DIR/scan.sh" < "$OBJECTS" || status=1
 
-  # 同じ範囲を gitleaks にも見せる。新規ブランチのときは範囲が取れない
-  # ことがあるので、その場合は push する先端までの全履歴を対象にする。
-  if [ "$remote_sha" = "$ZERO" ]; then
-    sh "$DIR/gitleaks.sh" --log-opts="$local_sha" || status=1
-  else
-    sh "$DIR/gitleaks.sh" --log-opts="$remote_sha..$local_sha" || status=1
-  fi
+  # 差分が空でも履歴の gitleaks を省略しない。
+  NOX_REQUIRE_GITLEAKS=1 sh "$DIR/gitleaks.sh" --log-opts="$range" || status=1
 done < "$REFS"
 
 [ "$status" -eq 0 ] || exit "$status"

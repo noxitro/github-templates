@@ -106,7 +106,7 @@ CI のジョブ名はリポジトリごとに違うので、テンプレート�
 |---|---|
 | pre-commit | user.email が noreply か / ステージした内容 (`scan.sh` と gitleaks) / 改行の混在と BOM を直す (`fix-format.py`、止めない) |
 | commit-msg | コミットメッセージに外部資料の名前・所属組織の文脈を示す語が無いか |
-| pre-push | push する範囲のファイル・コミットメッセージ・作成者とコミッターのメールアドレス・gitleaks |
+| pre-push | push する各コミットのファイル・コミットとタグのメタデータ・作成者とコミッターのメールアドレス・gitleaks |
 
 `scan.sh` が見るもの: 秘密情報 (鍵・トークン・接続文字列・Discord の Webhook URL)、
 個人情報 (ローカル絶対パス・個人メール・このマシンのユーザー名とホスト名。ユーザー名とホスト名は手元でだけ見る。CI で取れるのはランナーのもので、依存のパスに誤って当たるため)、
@@ -169,7 +169,13 @@ CI の Secret scan が手元より狭いところ: このマシンのユーザ�
 手元にだけ置く非公開リスト (`private-names.sha256`・`private-terms.txt`) は見ない。
 それでも、フックを入れ忘れた環境からの push や、上の表で走らない経路に気付けるので、必須チェックにしておく。
 
-pre-push は、Python が無いと外部資料の名前の検査ができないので push を止める (検査できないまま通さない)。
+pre-push は、Python または gitleaks が無いと push を止める。新規ブランチやタグは、
+その先端から到達できる履歴のうち、push 先と同じリモートの既定ブランチ (`refs/remotes/<remote>/HEAD`) に無いものを全部検査する。
+ほかのリモートやほかのブランチは信用しない。既定ブランチが分からない (URL へ直接 push した、
+`refs/remotes/<remote>/HEAD` が無い) ときは全履歴を見るので、既に公開済みの古い履歴でも検出されることがある。
+その場合は `git remote set-head <remote> --auto` で既定ブランチを設定する。
+履歴を十分に確認できない shallow clone や、検査できないパス・コミット範囲がある場合も止める。
+ローカルフックは `--no-verify` や API で迂回できる。
 
 ### 手元にだけ置く一覧 (`~/.config/nox/`)
 
@@ -241,7 +247,7 @@ sh ~/.config/nox/github-templates/git-hooks/install.sh
 ```
 
 更新は `git -C ~/.config/nox/github-templates pull` だけでよい。
-gitleaks は Windows なら `winget install Gitleaks.Gitleaks` で入れる (無ければ警告を出して組み込みパターンだけで検査する)。
+gitleaks は Windows なら `winget install Gitleaks.Gitleaks` で入れる。無い場合は pre-commit では警告し、pre-push では止める。
 
 旧方式 (リポジトリの `tools/git-hooks` を `core.hooksPath` に設定) のリポジトリでは、
 その中で `install.sh` を実行すると古い設定を外す。外さないと global より優先され、

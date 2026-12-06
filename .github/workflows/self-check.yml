@@ -45,7 +45,7 @@ jobs:
           for f in scripts/*.sh; do
             bash -n "$f" && echo "ok: $f"
           done
-          python3 -m py_compile git-hooks/check-external-names.py
+          python3 -m py_compile git-hooks/check-external-names.py git-hooks/push-objects.py
           python3 -m py_compile git-hooks/fix-format.py scripts/discord_webhook.py scripts/file-format/*.py templates/.github/scripts/*.py templates/.claude/hooks/*.py
       # Windows の sh は CRLF のスクリプトを読めない。.gitattributes で LF に固定しているが、
       # 既に CRLF で入ってしまったものはそれでは直らないので、ここで止める。
@@ -79,3 +79,11 @@ jobs:
       - name: push-guard
         shell: bash
         run: bash tests/push-guard.sh
+      - name: Install gitleaks for pre-push test
+        shell: bash
+        run: |
+          sh git-hooks/install-gitleaks.sh "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: pre-push
+        shell: bash
+        run: bash tests/pre-push.sh
