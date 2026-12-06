@@ -63,8 +63,8 @@ GitHub Actions の標準トークンではほかのリポジトリの設定を�
 | ルール | 設定 | 理由 |
 |---|---|---|
 | 対象 | `~DEFAULT_BRANCH` | `main` でも `master` でもそのまま効く |
-| ブランチ削除 | 禁止 | 誤削除を防ぐ |
-| force-push | 禁止 | 履歴の書き換えを防ぐ |
+| ブランチ削除 | 禁止 | 誤削除を防ぐ。開いている PR の宛先や CI の起点が無くなる |
+| force-push | 禁止 | 履歴の書き換えを防ぐ。マージ済みのコミットが消えたり、CI と Secret scan を通っていない履歴に置き換わったりする |
 | PR 必須 | ON、承認数 0 | 直接 push を防ぐ。変更は必ず PR と CI を通す |
 | 必須チェック | リポジトリごとに足す | 作者が人でも AI でも、CI と Secret scan が通らないと入らない (下の「CI の必須チェックを足す」) |
 | 回避できる人 | リポジトリ管理者 (`actor_id: 5`) | 緊急時に自分だけは回避できる |
@@ -75,7 +75,9 @@ PR を作った本人は自分の PR を承認できず、クラウドのセッ�
 その AI は管理者として回避もできるので、承認必須にしても AI のマージは止まらない。
 
 AI に勝手にマージさせないことは、ルールではなく運用で守る (AI は PR を作るまで、マージは自分が判断する。
-各リポジトリの AGENTS.md / CLAUDE.md に書いておく)。共同作業者が加わったときや、自分とは別の身元
+各リポジトリの AGENTS.md / CLAUDE.md に書いておく)。既定ブランチの force-push と削除も、管理者の身元で動く AI には
+ルールセットが効かないので、「ユーザーがその都度許可したときだけ」と AGENTS.md に書き、Claude Code では
+`push-guard.sh` が確認の画面を出す (下の「push の前に止める」)。共同作業者が加わったときや、自分とは別の身元
 (GitHub App など) で動く AI に PR 作成まで任せるときは、承認数を 1 に戻す。
 
 ### 画面から手で取り込む場合
@@ -148,6 +150,11 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
   `--tags` / `--follow-tags` だけ (ブランチとの順番は問わない。`git push origin --delete work/old` も通る)。
   `git add ... && git commit ... && git push` のようにつなげたもの、コメントを付けたもの、`2>/dev/null` などは止めるので、push だけを別に実行する。
   `--force` / `-f` と、同じ意味になる `+` で始まる refspec (`git push origin +main`) も止める。
+- **既定ブランチの書き換えと削除は確認を求める**: 上の形のうち、既定ブランチ (push 先の `refs/remotes/<remote>/HEAD` と、
+  `main` / `master`) への `--force-with-lease` と、`--delete` / `-d` / `:main` での削除は、Claude Code にユーザーへの確認を求める
+  (PreToolUse の `permissionDecision: "ask"`)。ルールセットは管理者 (= ユーザーの身元で動く AI) には効かないので、
+  「ユーザーがその都度許可したときだけ」という AGENTS.snippet の決まりを、ここで確認の画面にしている。
+  bypassPermissions モードや auto モードでこの確認が必ず出るかは、公式の文書に書かれておらず確かめていない。
 - **常に止めるもの**: `git send-pack`、`git lfs push`、`gh api` での contents / git への書き込み。
   `gh api` は宛先 (`/contents/` か `/git/` を含むか) とメソッドで見る。`-X GET` と明示した読み取りや、
   本文・ほかのコマンドに同じ文字列が出てくるだけのものは止めない。

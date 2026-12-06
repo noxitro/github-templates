@@ -11,6 +11,9 @@
 #       core.hooksPath が共通のフックを指していること、nox.hooks が false でないことを確かめる
 #       (フックを入れていない新しい端末や、SessionStart が失敗したクラウドのセッションで止まる)。
 #   git send-pack / git lfs push / gh api での contents・git の書き込み : 常に止める (git のフックを通らない)。
+#       そのうえで、既定ブランチ (push 先の refs/remotes/<remote>/HEAD と main / master) の書き換え
+#       (--force-with-lease) か削除 (--delete、:main) になるものは、Claude Code にユーザーへの確認を求める
+#       (permissionDecision: ask)。ユーザーがその都度許可したときだけ実行させるため (AGENTS.snippet.md)。
 #   gh repo create --push・git subtree push : 内部で git push するので、フックが入った環境かだけを確かめる。
 #   MCP の GitHub ツールのうちファイルやコミットを書くもの (push_files など) : 常に止める。
 #
@@ -50,10 +53,14 @@ done
 result=$(printf '%s' "$input" | "$py" "$(dirname "$0")/push-guard.py" 2>&1) || deny "入力を読めなかった: $result"
 verdict=$(printf '%s\n' "$result" | head -1)
 rest=$(printf '%s\n' "$result" | tail -n +2)
+ask=''
 case "$verdict" in
   allow) exit 0 ;;
   deny) deny "$rest" ;;
-  check) ;;
+  check)
+    # 3 行目は、既定ブランチの書き換えか削除になる push でユーザーに確認を求める JSON。下の検査を通ったら出す。
+    ask=$(printf '%s\n' "$rest" | tail -n +2)
+    rest=$(printf '%s\n' "$rest" | head -1) ;;
   *) deny "判定できなかった: $result" ;;
 esac
 
@@ -72,4 +79,5 @@ for f in pre-push enabled.sh scan.sh; do
   [ -f "$hp/$f" ] || deny "core.hooksPath ($hp) が共通のフックを指していない ($f が無い)。"
 done
 [ "$(git config --bool nox.hooks 2>/dev/null)" != false ] || deny "このリポジトリは nox.hooks = false で、pre-push の検査が外れている。"
+[ -z "$ask" ] || printf '%s\n' "$ask"
 exit 0

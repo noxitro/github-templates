@@ -1,7 +1,9 @@
 # push-guard.sh から呼ぶ判定の本体。入力 (フックの JSON) は標準入力で受け取る。
 # 結果は標準出力に、1 行目が allow / deny / check、2 行目以降が理由 (deny) か作業ディレクトリ (check)。
+# check の 3 行目があれば、それは Claude Code にユーザーへの確認を求める JSON (既定ブランチの書き換えか削除)。
 import json
 import re
+import subprocess
 import sys
 
 # 作業ディレクトリに日本語などが入っていても、呼び出し側 (bash) が読める形で返す。改行は LF に揃える。
@@ -258,6 +260,47 @@ def gh_api_writes(args):
     return method.upper() != "GET" if method else fields
 
 
+def git_out(*args):
+    try:
+        r = subprocess.run(["git", "-C", cwd or ".", *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def protected_target(args):
+    """決まった形の git push の引数から、既定ブランチの書き換え (--force-with-lease) か削除になるものを探す。
+
+    見つかればそのブランチ名を、無ければ空文字を返す。既定ブランチは、push 先の refs/remotes/<remote>/HEAD と、
+    分からない場合に備えて main / master の両方とする。
+    """
+    args = [a for a in args if a != "2>&1"]
+    force = any(a.startswith("--force-with-lease") for a in args)
+    delete = any(a in ("--delete", "-d") for a in args)
+    positional = [a for a in args if not a.startswith("-")]
+    remote, refspecs = (positional[0], positional[1:]) if positional else ("origin", [])
+    current = git_out("symbolic-ref", "--quiet", "--short", "HEAD")
+    protected = {"main", "master"}
+    head = git_out("symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD")
+    if head.startswith(remote + "/"):
+        protected.add(head[len(remote) + 1:])
+
+    def branch(name):
+        if name == "HEAD":
+            name = current
+        return name[len("refs/heads/"):] if name.startswith("refs/heads/") else name
+
+    if not refspecs:
+        # 引数なし・リモートだけの push は、いまのブランチを送る (push.default = simple)。
+        return branch("HEAD") if force and branch("HEAD") in protected else ""
+    for spec in refspecs:
+        src, _, dst = spec.partition(":")
+        dst = branch(dst if ":" in spec else src)
+        if dst in protected and (force or delete or (":" in spec and src == "")):
+            return dst
+    return ""
+
+
 for seg in re.split(r"[;&|()\n`]|\$\(", plain):
     words = seg.split()
     for k, w in enumerate(words):
@@ -304,6 +347,15 @@ if pushing:
     form = rf"git push(?: (?:{opt}|{ref}))*(?: 2>&1)?"
     if "\n" in one or not re.fullmatch(form, one):
         out("deny", f"決まった形でない git push は通さない (単独の 1 行で、git と push の間に何も挟まない): {cmd.strip()}")
+    target = protected_target(one.split()[2:])
+    if target:
+        out("check", cwd, json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "ask",
+            "permissionDecisionReason": (
+                f"既定ブランチ {target} の履歴の書き換えか削除になる push。ユーザーがその都度許可したときだけ実行する"
+                " (AGENTS.md の「ブランチと取り込み」)。"),
+        }}, ensure_ascii=False))
     out("check", cwd)
 if need_check:
     out("check", cwd)
