@@ -34,6 +34,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # 既定ブランチの全履歴を見る (Default branch history)
       - name: Syntax
         shell: bash
         run: |
@@ -76,6 +78,19 @@ jobs:
             echo "::error::publish-gated.txt には公開リポジトリの名前だけを書く (経由先の非公開リポジトリは手元の publish-gate.txt)"
             exit 1
           fi
+      - name: allow-commits
+        shell: bash
+        run: bash tests/allow-commits.sh
+      # このリポジトリの既定ブランチの全履歴を、CI の全履歴の検査と同じく .githooks-allow-commits 付きで見る。
+      # 一覧の SHA が正しいことと、禁止語を足して古い履歴が当たり始めたことを、force push や手動実行を待たずに確かめる。
+      - name: Default branch history
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          ref="refs/remotes/origin/$DEFAULT_BRANCH"
+          python3 git-hooks/check-external-names.py --allow-published "$ref" --commits "$ref"
       - name: push-guard
         shell: bash
         run: bash tests/push-guard.sh
