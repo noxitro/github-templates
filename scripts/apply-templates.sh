@@ -78,7 +78,8 @@ if [ "${1:-}" = "--one" ]; then
     echo "⏭️  $repo: 既定ブランチ $default が無い (空のリポジトリ)"
     exit 0
   fi
-  if ! git_gh clone -q --depth 1 --branch "$default" "https://github.com/$OWNER/$repo.git" "$work/repo" 2>"$work/clone.err"; then
+  # 浅い clone にしない: 共通の pre-push フックは履歴をすべて検査できない浅い clone からの push を止める
+  if ! git_gh clone -q --branch "$default" "https://github.com/$OWNER/$repo.git" "$work/repo" 2>"$work/clone.err"; then
     echo "⚠️  $repo: clone できない ($(tr '\n' ' ' <"$work/clone.err"))"
     exit 1
   fi
