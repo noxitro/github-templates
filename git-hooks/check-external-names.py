@@ -37,6 +37,9 @@
   check-external-names.py --blobs          標準入力の "<path>\\t<blob-ish>" を検査 (scan.sh と同じ形式)
   check-external-names.py --message FILE   コミットメッセージを検査 (commit-msg フック)
   check-external-names.py --commits REV... 範囲内のコミットメッセージを検査 (pre-push / CI)
+  check-external-names.py --allow-published REF --commits REV...
+                                           同上。ただし .githooks-allow-commits に載ったコミットのうち
+                                           REF から辿れる (公開済みの) ものは飛ばす (CI)
   check-external-names.py --hash NAME...   禁止リストへ足す行を出力する
   check-external-names.py --add-private NAME...   非公開リストへ追記する (名前は画面にも出さない)
 
@@ -339,14 +342,70 @@ def cmd_message(path: str, names: Checks) -> int:
     return scan_text("コミットメッセージ", text, names)
 
 
-def cmd_commits(rev_range: list[str], names: Checks) -> int:
+ALLOW_COMMITS_NAME = ".githooks-allow-commits"
+SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def load_allowed_commits() -> set[str]:
+    """検査対象のリポジトリの .githooks-allow-commits を読む。
+
+    1 行に完全な SHA を 1 つ (後ろに # で理由を書ける)。読めない行があれば、
+    許可の範囲が分からないまま進めないように止める。
+    """
+    root = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                          capture_output=True, check=True, text=True).stdout.strip()
+    path = pathlib.Path(root) / ALLOW_COMMITS_NAME
+    if not path.exists():
+        return set()
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as e:
+        raise RuntimeError(f"{ALLOW_COMMITS_NAME} を読めない: {e}") from e
+    allowed = set()
+    for no, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0].strip().lower()
+        if not line:
+            continue
+        if not SHA_RE.fullmatch(line):
+            raise RuntimeError(f"{ALLOW_COMMITS_NAME}:{no} は完全な SHA (40 か 64 桁の 16 進) ではない")
+        allowed.add(line)
+    return allowed
+
+
+def is_ancestor(sha: str, ref: str) -> bool:
+    result = subprocess.run(["git", "merge-base", "--is-ancestor", sha, ref], capture_output=True)
+    if result.returncode not in (0, 1):
+        raise RuntimeError(f"{sha[:10]} が {ref} にあるか確かめられない")
+    return result.returncode == 0
+
+
+def cmd_commits(rev_range: list[str], names: Checks, published: str | None = None) -> int:
+    """範囲内のコミットメッセージを検査する。
+
+    published を渡したときは .githooks-allow-commits に載ったコミットのうち、published から
+    辿れるもの (既に公開済みで、履歴を書き換えないと直せないもの) だけを飛ばす。
+    まだ公開していないコミットは --amend / rebase で直せるので、載っていても検査する。
+    """
+    allowed: set[str] = set()
+    if published is not None:
+        if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{published}^{{commit}}"],
+                          capture_output=True).returncode != 0:
+            raise RuntimeError(f"--allow-published に渡した {published} が見つからない")
+        allowed = load_allowed_commits()
     out = subprocess.run(["git", "log", "--format=%H%x00%B%x01", *rev_range],
                          capture_output=True, check=True).stdout.decode("utf-8", errors="replace")
     found = 0
     for entry in out.split("\x01"):
         sha, sep, body = entry.strip("\n").partition("\x00")
-        if sep:
-            found += scan_text(f"コミット {sha[:10]} のメッセージ", body, names)
+        if not sep:
+            continue
+        if sha in allowed:
+            if is_ancestor(sha, published):
+                print(f"  コミット {sha[:10]} は公開済みで {ALLOW_COMMITS_NAME} に載っているので飛ばした", file=sys.stderr)
+                continue
+            print(f"  コミット {sha[:10]} は {ALLOW_COMMITS_NAME} に載っているが {published} に無いので検査する",
+                  file=sys.stderr)
+        found += scan_text(f"コミット {sha[:10]} のメッセージ", body, names)
     return found
 
 
@@ -359,7 +418,11 @@ def main() -> int:
     group.add_argument("--hash", nargs="+", metavar="NAME")
     group.add_argument("--add-private", nargs="+", metavar="NAME")
     parser.add_argument("--list", action="append", type=pathlib.Path, metavar="FILE")
+    # --commits は残りの引数を全部取るので、これはその前に置く。
+    parser.add_argument("--allow-published", metavar="REF")
     args = parser.parse_args()
+    if args.allow_published is not None and args.commits is None:
+        parser.error("--allow-published は --commits と一緒に使う")
 
     if args.hash:
         try:
@@ -413,7 +476,7 @@ def main() -> int:
         elif args.message:
             found = cmd_message(args.message, names)
         else:
-            found = cmd_commits(args.commits, names)
+            found = cmd_commits(args.commits, names, args.allow_published)
     except (RuntimeError, subprocess.CalledProcessError) as e:
         print(f"check-external-names: 検査を完了できなかった: {e}", file=sys.stderr)
         return 2
