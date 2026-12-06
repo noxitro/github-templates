@@ -26,10 +26,34 @@ src="$root/templates"
 branch=templates/apply
 self=github-templates
 # 以前の雛形の .claude/settings.json (CR を除いた内容の sha256、1 行 1 つ)。これと同じ中身なら新しい雛形に置き換える。
+# このリポジトリの履歴からも以前の雛形を探す (past_template) が、履歴の無い浅い clone から流したときのために残す。
 # 雛形の settings.json を変えるときは、変える前のものをここに足す。
-old_settings_shas="5dfecbd0df59e920584087b635cabb0e9796797900f017fd9fe4c9bd24e15722"
+old_settings_shas="5dfecbd0df59e920584087b635cabb0e9796797900f017fd9fe4c9bd24e15722
+b6f7c002ce1cb81c39cdde8fce3709c9d89c684b15c06f58fe21b9e00948781f
+1850e39b6073f2d6e4008c0c2d4dd459438c1b93159ef18a015ccf1a93aea438
+6da21bf72547ad1d3be6e50359cb917031feff5e8b694f51bd09327ed3614bbc"
 # git の資格情報は gh のログインから取る (gh auth setup-git をしていない環境でも push できるように)
 git_gh() { git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"; }
+
+# $2 (リポジトリのファイル) が、雛形 templates/$1 のどれかの版と同じ中身か (改行コードの違いは無視する)。
+# 同じなら、リポジトリ固有の変更は無いので、新しい雛形に置き換えても消してもよい。
+past_template() {
+  local want
+  want=$(tr -d '\r' <"$2" | git hash-object --stdin) || return 1
+  # --full-history: 履歴の簡約で、マージ前のブランチだけにあった版を落とさない
+  git -C "$root" log --full-history --format=%H -- "templates/$1" 2>/dev/null | while read -r c; do
+    # 消したコミットにはファイルが無い。空の中身のハッシュを候補に入れない
+    git -C "$root" cat-file -e "$c:templates/$1" 2>/dev/null || continue
+    git -C "$root" show "$c:templates/$1" | tr -d '\r' | git hash-object --stdin
+  done | grep -xF "$want" >/dev/null # -q だと途中で読むのをやめ、pipefail で上流の SIGPIPE が失敗になる
+}
+
+# 組ごとに、雛形から外したので各リポジトリから消すファイル (以前の雛形そのままのときだけ消す)
+obsolete_of() {
+  case "$1" in
+    session-start) echo ".claude/hooks/push-guard.py" ;; # 本体は github-templates の claude-hooks/ に移した
+  esac
+}
 
 files_of() {
   case "$1" in
@@ -38,7 +62,7 @@ files_of() {
     workflow-lint) echo ".github/workflows/workflow-lint.yml" ;;
     dependency-review) echo ".github/workflows/dependency-review.yml" ;;
     claude) echo ".github/workflows/claude.yml" ;;
-    session-start) echo ".claude/settings.json .claude/hooks/session-start.sh .claude/hooks/push-guard.sh .claude/hooks/push-guard.py" ;;
+    session-start) echo ".claude/settings.json .claude/hooks/session-start.sh .claude/hooks/push-guard.sh" ;;
     *) return 1 ;;
   esac
 }
@@ -57,7 +81,7 @@ todo_of() {
     claude)
       echo "- Claude: Settings → Secrets and variables → Actions に \`CLAUDE_CODE_OAUTH_TOKEN\` を登録する (\`claude setup-token\` で得る)。Claude は push しない (Contents は Read)。issue_comment で起動するので、既定ブランチに入ってから効く" ;;
     session-start)
-      echo "- session-start: SessionStart は Claude Code on the web のセッションでだけ動く (手元では何もしない)。PreToolUse の push-guard は手元でも動き、共通のフックが入っていない端末からの push を止める。手元のフックは github-templates の README の手順で入れる" ;;
+      echo "- session-start: 入れるのは入口だけで、本体は github-templates の \`claude-hooks/\` (共通のフックの隣) にある。SessionStart は、Claude Code on the web では github-templates を取ってきてフックと gitleaks を入れ、手元では入れてある github-templates を更新する。PreToolUse の push-guard は手元でも web でも動き、共通のフックが入っていない端末からの push を止める。手元のフックは github-templates の README の手順で入れる (Claude Code v2.1.295 以降が要る)" ;;
   esac
 }
 
@@ -85,7 +109,7 @@ if [ "${1:-}" = "--one" ]; then
   fi
   dir="$work/repo"
 
-  added=() updated=() skipped=() sets_done=()
+  added=() updated=() removed=() skipped=() sets_done=()
   IFS=',' read -r -a sets <<<"$SETS"
   for set in "${sets[@]}"; do
     set=$(echo "$set" | tr -d '[:space:]')
@@ -96,49 +120,79 @@ if [ "${1:-}" = "--one" ]; then
       skipped+=("\`$files\`: 非公開リポジトリでは動かないので入れない")
       continue
     fi
-    touched=false
+    # 1 周目: ファイルごとに、入れる (add / update)・そのまま (same)・入れない (理由) を決める
+    plan=() set_skips=() entry_skipped=false
     for f in $files; do
       dst="$dir/$f"
       # .gitignore で外しているパス (.claude/ を丸ごと外しているリポジトリなど) は、意図して外しているとみなす
       # (ignore していても git add -f で追跡しているファイルは対象にする)
       if ! git -C "$dir" ls-files --error-unmatch -- "$f" >/dev/null 2>&1 &&
         git -C "$dir" check-ignore -q --no-index -- "$f"; then
-        skipped+=("\`$f\`: .gitignore で外している。入れるなら .gitignore を直してから流し直す")
+        set_skips+=("\`$f\`: .gitignore で外している。入れるなら .gitignore を直してから流し直す")
+        [ "$f" = .claude/settings.json ] || entry_skipped=true
         continue
       fi
-      if [ -e "$dst" ]; then
+      if [ ! -e "$dst" ]; then
+        plan+=("add $f")
+      elif cmp -s <(tr -d '\r' <"$dst") <(tr -d '\r' <"$src/$f"); then
         # 改行コードの違いだけなら同じとみなす
-        if cmp -s <(tr -d '\r' <"$dst") <(tr -d '\r' <"$src/$f"); then
-          continue
+        plan+=("same $f")
+      elif [ "$f" = ".claude/settings.json" ]; then
+        # 以前の雛形そのままなら、リポジトリ固有の設定は無いので新しい雛形に置き換える
+        # (置き換えないと、入口のファイルだけが入って設定が付かない)。
+        sum=$(tr -d '\r' <"$dst" | sha256sum 2>/dev/null | cut -d' ' -f1) || sum=''
+        if grep -qxF "$sum" <<<"$old_settings_shas" || past_template "$f" "$dst"; then
+          plan+=("update $f")
+        else
+          set_skips+=("\`$f\`: 既にほかの設定がある。雛形の SessionStart / PreToolUse フック (timeout・onFailure を含む) と permissions.deny を手で合わせる")
         fi
-        if [ "$f" = ".claude/settings.json" ]; then
-          if grep -q 'session-start.sh' "$dst" && grep -q 'push-guard.sh' "$dst"; then
-            continue
-          fi
-          # 以前の雛形そのままなら、リポジトリ固有の設定は無いので新しい雛形に置き換える
-          # (置き換えないと、push-guard のファイルだけが入って設定が付かない)。
-          sum=$(tr -d '\r' <"$dst" | sha256sum 2>/dev/null | cut -d' ' -f1) || sum=''
-          if ! grep -qxF "$sum" <<<"$old_settings_shas"; then
-            skipped+=("\`$f\`: 既にほかの設定がある。雛形の SessionStart / PreToolUse フックと permissions.deny を手で足す")
-            continue
-          fi
-        elif [ "${OVERWRITE:-false}" != "true" ]; then
-          skipped+=("\`$f\`: 雛形と中身が違う (リポジトリ固有の変更かもしれないので上書きしない)")
-          continue
-        fi
-        updated+=("$f")
+      elif past_template "$f" "$dst" || [ "${OVERWRITE:-false}" = "true" ]; then
+        plan+=("update $f")
       else
-        added+=("$f")
+        set_skips+=("\`$f\`: 雛形と中身が違う (リポジトリ固有の変更かもしれないので上書きしない)")
+        entry_skipped=true
       fi
-      mkdir -p "$(dirname "$dst")"
-      cp "$src/$f" "$dst"
+    done
+    skipped+=("${set_skips[@]+"${set_skips[@]}"}")
+    # session-start の入口 2 つのどちらかを入れられないときは、この組を何も入れない。settings.json の onFailure: block は、
+    # 入口が無いと Bash・PowerShell・MCP の呼び出しをすべて止めるため。settings.json だけを入れられないときは、
+    # 入口は以前の settings.json のままでも動くので入れる (本体の修正が届くようにする)。
+    if [ "$set" = session-start ] && [ "$entry_skipped" = true ]; then
+      skipped+=("session-start: 入口 (.claude/hooks/) を入れられないので、この組は何も入れない (入口が無いと全ツールの呼び出しが止まるため)")
+      continue
+    fi
+    # 2 周目: 入れる
+    touched=false
+    for p in "${plan[@]+"${plan[@]}"}"; do
+      act=${p%% *} f=${p#* }
+      case "$act" in
+        add) added+=("$f") ;;
+        update) updated+=("$f") ;;
+        *) continue ;;
+      esac
+      mkdir -p "$(dirname "$dir/$f")"
+      cp "$src/$f" "$dir/$f"
       touched=true
+    done
+    for f in $(obsolete_of "$set"); do
+      git -C "$dir" ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || continue
+      # 消すのは、それを呼んでいた古いファイルが新しい雛形に置き換わったとき (上で揃えたので、ここでは常に成り立つはず)
+      if [ ! -f "$dir/.claude/hooks/push-guard.sh" ] ||
+        ! cmp -s <(tr -d '\r' <"$dir/.claude/hooks/push-guard.sh") <(tr -d '\r' <"$src/.claude/hooks/push-guard.sh"); then
+        skipped+=("\`$f\`: 雛形から外したファイルだが、push-guard.sh が雛形の入口になっていないので消さない")
+      elif past_template "$f" "$dir/$f" || [ "${OVERWRITE:-false}" = "true" ]; then
+        git -C "$dir" rm -q -- "$f"
+        removed+=("$f")
+        touched=true
+      else
+        skipped+=("\`$f\`: 雛形から外したファイルだが、以前の雛形と中身が違うので消さない (要らなければ手で消す)")
+      fi
     done
     if [ "$touched" = true ]; then sets_done+=("$set"); fi
   done
 
   for s in "${skipped[@]+"${skipped[@]}"}"; do echo "⚠️  $repo: $s"; done
-  if [ ${#added[@]} -eq 0 ] && [ ${#updated[@]} -eq 0 ]; then
+  if [ ${#added[@]} -eq 0 ] && [ ${#updated[@]} -eq 0 ] && [ ${#removed[@]} -eq 0 ]; then
     echo "✅ $repo: 変更なし"
     exit 0
   fi
@@ -149,13 +203,14 @@ if [ "${1:-}" = "--one" ]; then
     case "$f" in *.sh) git update-index --chmod=+x "$f" ;; esac
   done
 
-  list=$(printf '%s\n' "${added[@]+"${added[@]}"}" "${updated[@]+"${updated[@]}"}" | sed '/^$/d' | sed 's/^/`/; s/$/`/' | paste -sd ' ' -)
+  list=$(printf '%s\n' "${added[@]+"${added[@]}"}" "${updated[@]+"${updated[@]}"}" "${removed[@]+"${removed[@]}"}" | sed '/^$/d' | sed 's/^/`/; s/$/`/' | paste -sd ' ' -)
   body="$work/body.md"
   {
     echo "[github-templates](https://github.com/$OWNER/$self) の雛形 (\`templates/\`) を入れる。"
     echo
     for f in "${added[@]+"${added[@]}"}"; do echo "- 追加: \`$f\`"; done
     for f in "${updated[@]+"${updated[@]}"}"; do echo "- 雛形の版に置き換え: \`$f\`"; done
+    for f in "${removed[@]+"${removed[@]}"}"; do echo "- 削除 (雛形から外した): \`$f\`"; done
     if [ ${#skipped[@]} -gt 0 ]; then
       echo
       echo "### 入れなかったもの"
