@@ -159,7 +159,7 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 - **push 先の所有者**: pre-push は所有者が noxitro でない push 先を検査しない (`enabled.sh`)。そのため、origin が
   noxitro のリポジトリから、ほかの所有者の URL やリモート (`git push https://github.com/someone/x.git`、`git push fork`) へ
   push するものは止める。検査してよい push 先なら、人がそのリポジトリで `git config nox.hooks true` にする。
-  origin も push 先も noxitro のものでなければ (公開リポジトリを clone した人の push)、共通のフックの対象外なので何も確かめずに通す。
+  origin があり、origin も push 先も noxitro のものでなければ (公開リポジトリを clone した人の push)、共通のフックの対象外なので何も確かめずに通す。
 - **常に止めるもの**: `git send-pack`、`git lfs push`、`gh api` での contents / git への書き込み。
   `gh api` は宛先 (`/contents/` か `/git/` を含むか) とメソッドで見る。`-X GET` と明示した読み取りや、
   本文・ほかのコマンドに同じ文字列が出てくるだけのものは止めない。

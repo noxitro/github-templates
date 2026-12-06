@@ -18,7 +18,7 @@
 #       フックが入った環境かを確かめる。
 #   push 先の所有者 : pre-push は所有者が OWNER でない push 先を検査しない (enabled.sh)。このリポジトリ (origin) が
 #       OWNER のものなのに、ほかの所有者の URL やリモートへ push するものは止める (nox.hooks = true なら検査されるので通す)。
-#       origin も push 先も OWNER のものでなければ (このリポジトリを clone した人の push)、何も確かめずに通す。
+#       origin があり、origin も push 先も OWNER のものでなければ (このリポジトリを clone した人の push)、何も確かめずに通す。
 #   MCP の GitHub ツールのうちファイルやコミットを書くもの (push_files など) : 常に止める。
 #
 # push かどうかは、引用符・コメント・ヒアドキュメントの中 (コミットメッセージや PR の本文) を除いて、git の後の最初の語
@@ -84,11 +84,14 @@ owned() { printf '%s\n' "$1" | grep -qiE "[:/]${OWNER}/[^/]+/?$"; }
 push_urls() {
   r=$1
   if [ -z "$r" ]; then
+    # git と同じ順: pushRemote、remote.pushDefault、branch.<b>.remote、リモートが 1 つだけならそれ、なければ origin。
     br=$(git symbolic-ref -q --short HEAD 2>/dev/null || true)
+    remotes=$(git remote 2>/dev/null || true)
     r=$({ [ -n "$br" ] && git config "branch.$br.pushRemote"; } || git config remote.pushDefault ||
-      { [ -n "$br" ] && git config "branch.$br.remote"; } || echo origin)
+      { [ -n "$br" ] && git config "branch.$br.remote"; } ||
+      { case "$remotes" in '' | *$'\n'*) false ;; *) printf '%s\n' "$remotes" ;; esac; } || echo origin)
   fi
-  git remote get-url --push "$r" 2>/dev/null || git ls-remote --get-url "$r" 2>/dev/null || printf '%s\n' "$r"
+  git remote get-url --push --all "$r" 2>/dev/null || git ls-remote --get-url "$r" 2>/dev/null || printf '%s\n' "$r"
 }
 
 flag=$(git config --bool nox.hooks 2>/dev/null || true)
@@ -106,7 +109,9 @@ $urls
 EOF
 fi
 if [ "$target_owned" = false ] && [ "$flag" != true ]; then
-  if owned "$(git remote get-url origin 2>/dev/null || true)"; then
+  o=$(git remote get-url origin 2>/dev/null || true)
+  # origin が無いリポジトリ (gh repo create --source=. --push で作るものなど) は、clone した人のものとは言えないので止める。
+  if [ -z "$o" ] || owned "$o"; then
     deny "push 先 ($(printf '%s' "$urls" | tr '\n' ' ')) は所有者が $OWNER でないので、共通の pre-push が検査しない。検査してよい push 先なら、ユーザーがこのリポジトリで git config nox.hooks true を設定する。"
   fi
   # このリポジトリも push 先もほかの人のもの (公開リポジトリを clone した人の push)。共通のフックの対象外なので通す。

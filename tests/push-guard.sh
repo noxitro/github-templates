@@ -248,6 +248,23 @@ GIT_CONFIG_GLOBAL=/dev/null run deny Bash "git push https://github.com/noxitro/e
 git -C "$T" config core.hooksPath "$HOOKS"
 git -C "$T" remote set-url origin https://github.com/noxitro/example
 git -C "$T" remote remove fork
+# pushurl が複数あれば、どれか 1 つでもほかの所有者なら止める
+git -C "$T" remote set-url --add --push origin https://github.com/noxitro/example
+git -C "$T" remote set-url --add --push origin https://github.com/someone-else/mirror
+run deny Bash "git push origin work/x"; run deny Bash "git push"
+git -C "$T" config --unset-all remote.origin.pushurl
+# origin が無いリポジトリ: リモートが 1 つだけなら git push はそこへ行く。ほかの所有者への push は clone した人のものとして通さない
+git -C "$T" remote rename origin upstream
+git -C "$T" config --unset core.hooksPath
+GIT_CONFIG_GLOBAL=/dev/null run deny Bash "git push"
+git -C "$T" config core.hooksPath "$HOOKS"
+run allow Bash "git push"
+git -C "$T" remote remove upstream
+for c in "git push https://github.com/someone-else/x.git main" "gh repo create someone-else/foo --private --source=. --push"; do
+  run deny Bash "$c"
+done
+run allow Bash "gh repo create foo --private --source=. --push"
+git -C "$T" remote add origin https://github.com/noxitro/example
 
 # Python が使えない環境では、push に関係しうる入力を止める (読めないのに通さない)。
 # 失敗するだけの python3 / python を PATH の先頭に置いて試す。
