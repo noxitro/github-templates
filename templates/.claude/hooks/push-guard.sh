@@ -14,7 +14,11 @@
 #       そのうえで、既定ブランチ (push 先の refs/remotes/<remote>/HEAD と main / master) の書き換え
 #       (--force-with-lease) か削除 (--delete、:main) になるものは、Claude Code にユーザーへの確認を求める
 #       (permissionDecision: ask)。ユーザーがその都度許可したときだけ実行させるため (AGENTS.snippet.md)。
-#   gh repo create --push・git subtree push : 内部で git push するので、フックが入った環境かだけを確かめる。
+#   gh repo create --push・git subtree push : 内部で git push するので、単独の 1 行であることと、
+#       フックが入った環境かを確かめる。
+#   push 先の所有者 : pre-push は所有者が OWNER でない push 先を検査しない (enabled.sh)。このリポジトリ (origin) が
+#       OWNER のものなのに、ほかの所有者の URL やリモートへ push するものは止める (nox.hooks = true なら検査されるので通す)。
+#       origin も push 先も OWNER のものでなければ (このリポジトリを clone した人の push)、何も確かめずに通す。
 #   MCP の GitHub ツールのうちファイルやコミットを書くもの (push_files など) : 常に止める。
 #
 # push かどうかは、引用符・コメント・ヒアドキュメントの中 (コミットメッセージや PR の本文) を除いて、git の後の最初の語
@@ -53,21 +57,63 @@ done
 result=$(printf '%s' "$input" | "$py" "$(dirname "$0")/push-guard.py" 2>&1) || deny "入力を読めなかった: $result"
 verdict=$(printf '%s\n' "$result" | head -1)
 rest=$(printf '%s\n' "$result" | tail -n +2)
-ask=''
 case "$verdict" in
   allow) exit 0 ;;
   deny) deny "$rest" ;;
-  check)
-    # 3 行目は、既定ブランチの書き換えか削除になる push でユーザーに確認を求める JSON。下の検査を通ったら出す。
-    ask=$(printf '%s\n' "$rest" | tail -n +2)
-    rest=$(printf '%s\n' "$rest" | head -1) ;;
+  check) ;;
   *) deny "判定できなかった: $result" ;;
 esac
+# check の 2 行目が作業ディレクトリ、3 行目が種類 (push / subtree / gh)、4 行目が push 先の指定 (空なら既定)。
+# 5 行目は、既定ブランチの書き換えか削除になる push でユーザーに確認を求める JSON。下の検査を通ったら出す。
+wd=$(printf '%s\n' "$result" | sed -n 2p)
+kind=$(printf '%s\n' "$result" | sed -n 3p)
+target=$(printf '%s\n' "$result" | sed -n 4p)
+ask=$(printf '%s\n' "$result" | sed -n 5p)
 
 # 以下の判定は git 自身に読ませる。このフックはエージェントのコマンドと同じ環境変数で動くので、
 # GIT_CONFIG_COUNT / GIT_CONFIG_GLOBAL などで設定を変えていても、push のときと同じ実効値が見える
 # (認証や名義を GIT_CONFIG_* で与える環境もあるので、変数があること自体では止めない)。
-cd "${rest:-.}" 2>/dev/null || deny "作業ディレクトリ ${rest:-} に入れない。"
+cd "${wd:-.}" 2>/dev/null || deny "作業ディレクトリ ${wd:-} に入れない。"
+
+# push 先の所有者を、pre-push (enabled.sh) と同じ形で見る。
+# クラウドのセッションの origin (http://.../git/<owner>/<repo>) も同じ形で拾える。
+OWNER=noxitro
+owned() { printf '%s\n' "$1" | grep -qiE "[:/]${OWNER}/[^/]+/?$"; }
+
+# push 先の URL (pushurl が複数あれば 1 行ずつ)。リモート名でなければ URL として読み、insteadOf を展開する。
+push_urls() {
+  r=$1
+  if [ -z "$r" ]; then
+    br=$(git symbolic-ref -q --short HEAD 2>/dev/null || true)
+    r=$({ [ -n "$br" ] && git config "branch.$br.pushRemote"; } || git config remote.pushDefault ||
+      { [ -n "$br" ] && git config "branch.$br.remote"; } || echo origin)
+  fi
+  git remote get-url --push "$r" 2>/dev/null || git ls-remote --get-url "$r" 2>/dev/null || printf '%s\n' "$r"
+}
+
+flag=$(git config --bool nox.hooks 2>/dev/null || true)
+if [ "$kind" = gh ] && [ -z "$target" ]; then
+  # gh repo create <name> は、gh でログインしているアカウントに作る (所有者はここでは分からないので、検査される側として扱う)。
+  urls=''
+  target_owned=true
+else
+  if [ "$kind" = gh ]; then urls="https://github.com/$target"; else urls=$(push_urls "$target"); fi
+  target_owned=true
+  while IFS= read -r u; do
+    owned "$u" || target_owned=false
+  done <<EOF
+$urls
+EOF
+fi
+if [ "$target_owned" = false ] && [ "$flag" != true ]; then
+  if owned "$(git remote get-url origin 2>/dev/null || true)"; then
+    deny "push 先 ($(printf '%s' "$urls" | tr '\n' ' ')) は所有者が $OWNER でないので、共通の pre-push が検査しない。検査してよい push 先なら、ユーザーがこのリポジトリで git config nox.hooks true を設定する。"
+  fi
+  # このリポジトリも push 先もほかの人のもの (公開リポジトリを clone した人の push)。共通のフックの対象外なので通す。
+  [ -z "$ask" ] || printf '%s\n' "$ask"
+  exit 0
+fi
+
 hp=$(git config core.hooksPath 2>/dev/null || true)
 [ -n "$hp" ] || deny "core.hooksPath が設定されていない (共通のフックが入っていない)。"
 case "$hp" in

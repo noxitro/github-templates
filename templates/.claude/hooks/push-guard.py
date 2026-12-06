@@ -1,6 +1,7 @@
 # push-guard.sh から呼ぶ判定の本体。入力 (フックの JSON) は標準入力で受け取る。
-# 結果は標準出力に、1 行目が allow / deny / check、2 行目以降が理由 (deny) か作業ディレクトリ (check)。
-# check の 3 行目があれば、それは Claude Code にユーザーへの確認を求める JSON (既定ブランチの書き換えか削除)。
+# 結果は標準出力に、1 行目が allow / deny / check、2 行目以降が理由 (deny)。check のときは 2 行目が作業ディレクトリ、
+# 3 行目が種類 (push / subtree / gh)、4 行目が push 先の指定 (リモート名・URL・gh の <owner>/<name>。空なら既定の push 先)。
+# 5 行目があれば、それは Claude Code にユーザーへの確認を求める JSON (既定ブランチの書き換えか削除)。
 import json
 import re
 import subprocess
@@ -45,7 +46,12 @@ def is_git(word):
 
 def is_shell(word):
     b = base(word)
-    return (b[:-4] if b.endswith(".exe") else b) in ("bash", "sh", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd")
+    return (b[:-4] if b.endswith(".exe") else b) in ("bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
+
+
+def runs_string(word):
+    # -c の後ろの文字列をシェルで実行するもの (シェルそのものと、su -c・script -c)。
+    return is_shell(word) or base(word) in ("su", "script")
 
 
 SEP = r"[;&|(){}\n`!]|\$\("
@@ -78,7 +84,7 @@ def lex(text, i=0, stop=False):
     stop が真なら、対応する ) まで読んで (結果, ) の次の位置) を返す。
     """
     buf, side, pending = [], [], []
-    n, arith, depth = len(text), 0, 0
+    n, arith, depth, brace = len(text), 0, 0, 0
 
     def words_here():
         # 組み立て中の出力の、いまの区切りの語 (直前の部分だけを見る)。
@@ -86,9 +92,12 @@ def lex(text, i=0, stop=False):
 
     def emit(raw, literal, code):
         words = words_here()
+        # bash -c -- "..." の -- は、実行する文字列の前に置けるので読み飛ばす。
+        if words and words[-1] == "--":
+            words = words[:-1]
         prev = words[-1].lower() if words else ""
         runs = (prev in ("eval", "invoke-expression", "iex")
-                or (re.fullmatch(r"-[a-z]*c|/c|/k|-command", prev) and any(is_shell(w) for w in words[:-1])))
+                or (re.fullmatch(r"-[a-z]*c|/c|/k|-command", prev) and any(runs_string(w) for w in words[:-1])))
         if runs:
             side.append(lex(raw)[0])
             buf.append("Q")
@@ -97,7 +106,12 @@ def lex(text, i=0, stop=False):
         if is_git(literal) and not code:
             buf.append("git")
         elif literal == "" or code or re.search(r"\s", literal):
-            buf.append("Q")
+            # gh api の宛先 ("repos/$(...)/contents/a b.txt") は、/contents/・/git/ が見えるよう 1 語の形で残す
+            # (区切りやコメントになる文字は _ に変える)。それ以外のメッセージや本文は印 Q にする。
+            if re.search(r"/(contents|git)/", literal):
+                buf.append(re.sub(r"[^\w./{}:@~^+=-]", "_", literal))
+            else:
+                buf.append("Q")
         else:
             buf.append(literal)
 
@@ -139,6 +153,7 @@ def lex(text, i=0, stop=False):
         if c == "\n":
             buf.append("\n")
             i += 1
+            brace = 0
             if pending:
                 i = skip_bodies(text, i, pending)
                 pending = []
@@ -152,7 +167,18 @@ def lex(text, i=0, stop=False):
             i = n if j < 0 else j + 2
             buf.append(" ")
             continue
-        if c == "#" and (not buf or buf[-1][-1:] in COMMENT_AFTER):
+        # ${x:-a #b} や ${x/ # /} の # はコメントではない (パラメーター展開の中)。
+        if not ps and text.startswith("${", i):
+            brace += 1
+            buf.append("${")
+            i += 2
+            continue
+        if brace and c == "}":
+            brace -= 1
+            buf.append("}")
+            i += 1
+            continue
+        if c == "#" and not brace and (not buf or buf[-1][-1:] in COMMENT_AFTER):
             j = text.find("\n", i)
             i = n if j < 0 else j
             continue
@@ -309,15 +335,35 @@ for seg in re.split(r"[;&|()\n`]|\$\(", plain):
 
 # コマンドの区切りで分け、区切りの中のどこかに git があれば、その後ろのサブコマンドを見る
 # (if ... then git push、time git push、PowerShell の if ($?) { git push } なども拾う)。
-GLOBAL_WITH_ARG = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path"}
-pushing = need_check = False
+GLOBAL_WITH_ARG = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path",
+                   "--attr-source", "--super-prefix"}
+# 値を別の語で取るオプション (gh repo create と git subtree)。
+GH_CREATE_WITH_ARG = {"-d", "--description", "-h", "--homepage", "-t", "--team", "-p", "--template",
+                      "-s", "--source", "-r", "--remote", "-g", "--gitignore", "-l", "--license"}
+SUBTREE_WITH_ARG = {"-P", "--prefix", "-m", "--message", "-b", "--branch", "--onto", "--annotate"}
+
+
+def first_arg(args, with_arg):
+    # オプションとその値を除いた最初の語と、その位置。無ければ ("", 語の数)。
+    n = 0
+    while n < len(args):
+        if args[n].startswith("-"):
+            n += 2 if args[n] in with_arg else 1
+            continue
+        return args[n], n
+    return "", len(args)
+
+
+pushing = False
+inner = []  # 内部で git push するもの: (区切りの中の位置, 種類, push 先の指定)
 for seg in re.split(SEP, plain):
     words = seg.split()
     for k, w in enumerate(words):
-        # gh repo create --push は内部で git push する。フックが入った環境かだけを確かめる。
+        # gh repo create --push は内部で git push する。push 先は <owner>/<name> と書いたときだけ分かる。
         if (base(w) in ("gh", "gh.exe") and words[k + 1:k + 3] == ["repo", "create"]
                 and any(x == "--push" or x.startswith("--push=") for x in words[k + 3:])):
-            need_check = True
+            name, _ = first_arg(words[k + 3:], GH_CREATE_WITH_ARG)
+            inner.append((k, "gh", name if "/" in name else ""))
         if not is_git(w):
             continue
         i = k + 1
@@ -333,7 +379,11 @@ for seg in re.split(SEP, plain):
         if sub == "subtree" and "push" in words[i + 1:]:
             if i != k + 1:
                 out("deny", "git と subtree の間にオプションを挟んだ git subtree push は通さない。")
-            need_check = True
+            # git subtree [--prefix=x] push [オプション] <repository> <refspec>
+            rest = words[i + 1:]
+            verb, p = first_arg(rest, SUBTREE_WITH_ARG)
+            repo = first_arg(rest[p + 1:], SUBTREE_WITH_ARG)[0] if verb == "push" else ""
+            inner.append((k, "subtree", repo))
 
 if pushing:
     # 決まった形かを見る。空白の連続は 1 つに、空白を含まない引用符は外してから比べる
@@ -347,16 +397,23 @@ if pushing:
     form = rf"git push(?: (?:{opt}|{ref}))*(?: 2>&1)?"
     if "\n" in one or not re.fullmatch(form, one):
         out("deny", f"決まった形でない git push は通さない (単独の 1 行で、git と push の間に何も挟まない): {cmd.strip()}")
+    # push 先は、オプションを除いた最初の語 (リモート名か URL)。無ければ既定の push 先。
+    dest = first_arg([w for w in one.split()[2:] if w != "2>&1"], set())[0]
     target = protected_target(one.split()[2:])
     if target:
-        out("check", cwd, json.dumps({"hookSpecificOutput": {
+        out("check", cwd, "push", dest, json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "ask",
             "permissionDecisionReason": (
                 f"既定ブランチ {target} の履歴の書き換えか削除になる push。ユーザーがその都度許可したときだけ実行する"
                 " (AGENTS.md の「ブランチと取り込み」)。"),
         }}, ensure_ascii=False))
-    out("check", cwd)
-if need_check:
-    out("check", cwd)
+    out("check", cwd, "push", dest)
+if inner:
+    # 内部で git push するものも、単独の 1 行で、前に代入や cd などを置かない。push-guard.sh が確かめるのは
+    # このフックの環境と cwd の設定なので、実際に push するときの環境や場所とずれないようにする。
+    segs = [s for s in re.split(SEP, re.sub(r"\s+2>&1\s*$", "", plain.strip())) if s.strip()]
+    if len(inner) != 1 or len(segs) != 1 or inner[0][0] != 0:
+        out("deny", f"内部で git push するコマンドは、単独の 1 行で実行する (前に代入や cd などを置かない): {cmd.strip()}")
+    out("check", cwd, inner[0][1], inner[0][2])
 out("allow")

@@ -136,7 +136,7 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 | 経路 | push の前の検査 | 扱い |
 |---|---|---|
 | 手元の git (`git push`、内部で git push する `gh pr create` など) | pre-push が走る | 共通のフックを入れておく (下の「手元で有効にする」) |
-| Claude Code (手元・web) | pre-push が走る | 雛形の `.claude/` を置く。`push-guard.sh` が、Bash と PowerShell のツールからの push のうち、フックの入っていない環境からのもの・`--no-verify`・決まった形でないものと、API での書き込みを止める。内部で git push する `gh repo create --push` と `git subtree push` も、フックの入った環境かを確かめる |
+| Claude Code (手元・web) | pre-push が走る | 雛形の `.claude/` を置く。`push-guard.sh` が、Bash と PowerShell のツールからの push のうち、フックの入っていない環境からのもの・`--no-verify`・決まった形でないもの・所有者の違う push 先へのものと、API での書き込みを止める。内部で git push する `gh repo create --push` と `git subtree push` も、単独の 1 行であることとフックの入った環境かを確かめる |
 | Claude (Actions、`claude-agent.yml`) | ランナーにフックが無く、action 自身の commit ではフックを切る | push させない (トークンの Contents を Read にし、git push も禁止) |
 | Copilot coding agent (クラウド) | フックが走るか確かめていない | 公開リポジトリには割り当てない |
 | ブラウザでの編集、Contents / Git Data API、`gh api`、MCP の GitHub ツール | 走らない | 使わない。エージェントからは `push-guard.sh` が止める |
@@ -150,11 +150,16 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
   `--tags` / `--follow-tags` だけ (ブランチとの順番は問わない。`git push origin --delete work/old` も通る)。
   `git add ... && git commit ... && git push` のようにつなげたもの、コメントを付けたもの、`2>/dev/null` などは止めるので、push だけを別に実行する。
   `--force` / `-f` と、同じ意味になる `+` で始まる refspec (`git push origin +main`) も止める。
+  `gh repo create --push` と `git subtree push` も、前に代入や `cd` を置かず単独の 1 行で実行する。
 - **既定ブランチの書き換えと削除は確認を求める**: 上の形のうち、既定ブランチ (push 先の `refs/remotes/<remote>/HEAD` と、
   `main` / `master`) への `--force-with-lease` と、`--delete` / `-d` / `:main` での削除は、Claude Code にユーザーへの確認を求める
   (PreToolUse の `permissionDecision: "ask"`)。ルールセットは管理者 (= ユーザーの身元で動く AI) には効かないので、
   「ユーザーがその都度許可したときだけ」という AGENTS.snippet の決まりを、ここで確認の画面にしている。
   bypassPermissions モードや auto モードでこの確認が必ず出るかは、公式の文書に書かれておらず確かめていない。
+- **push 先の所有者**: pre-push は所有者が noxitro でない push 先を検査しない (`enabled.sh`)。そのため、origin が
+  noxitro のリポジトリから、ほかの所有者の URL やリモート (`git push https://github.com/someone/x.git`、`git push fork`) へ
+  push するものは止める。検査してよい push 先なら、人がそのリポジトリで `git config nox.hooks true` にする。
+  origin も push 先も noxitro のものでなければ (公開リポジトリを clone した人の push)、共通のフックの対象外なので何も確かめずに通す。
 - **常に止めるもの**: `git send-pack`、`git lfs push`、`gh api` での contents / git への書き込み。
   `gh api` は宛先 (`/contents/` か `/git/` を含むか) とメソッドで見る。`-X GET` と明示した読み取りや、
   本文・ほかのコマンドに同じ文字列が出てくるだけのものは止めない。
@@ -170,6 +175,9 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
   (サーバー名が ID になっている GitHub の接続では、この 2 つは止まらない)。
 - Bash・PowerShell・MCP のすべての呼び出しで走るが、push などの語を含まない入力は Python を起動せずに抜ける。
 - Python (`python3` か `python`。pre-push と同じ) が無い環境では、push に関係しうる入力をすべて止める (判定できないまま通さない)。
+- フック自体が起動できないとき (Git Bash の無い Windows では、フックが PowerShell で走って `bash` を起動できない) も、
+  `onFailure: "block"` で止める側に倒す。このとき Bash・PowerShell・MCP のツールがすべて止まるので、Git for Windows を入れる。
+  `onFailure` は Claude Code 2.1.295 から。
 - `permissions.deny` は core.hooksPath と nox.hooks を書き換える `git config` (`--unset` を含む) を止める (読むのは止めない)。
 
 CI の Secret scan が手元より狭いところ: このマシンのユーザー名とホスト名 (CI ではランナーのものになる)、
@@ -276,7 +284,7 @@ gitleaks は Windows なら `winget install Gitleaks.Gitleaks` で入れる。�
 | `.editorconfig` | 文字コードの既定 (`bom_policy.py` と揃える)。改行コードは決めない |
 | `SECURITY.md` | 脆弱性の報告先 (Private vulnerability reporting)。使っている対策だけ表に残す |
 | `AGENTS.snippet.md` | 各リポジトリの AGENTS.md / CLAUDE.md に写す共通の決まり (AI はマージしない、など) |
-| `.claude/settings.json`、`.claude/hooks/session-start.sh` | Claude Code on the web のセッション開始時に、このリポジトリを clone してフックと gitleaks を入れる |
+| `.claude/settings.json`、`.claude/hooks/session-start.sh` | Claude Code on the web のセッション開始時に、このリポジトリを clone してフックと gitleaks を入れる (再開・`/clear`・圧縮のときは更新を取りに行かない) |
 | `.claude/hooks/push-guard.sh`・`push-guard.py` (`settings.json` の PreToolUse と `permissions.deny`) | 手元でも web でも、Claude Code の push が pre-push を通らずに外へ出るのを止める (上の「push の前に止める」)。テストは `tests/push-guard.sh` |
 
 リポジトリ固有の除外は、各リポジトリのルートに置く。
