@@ -24,14 +24,13 @@
 秘密にすることではない。
 
 リポジトリの外に置く非公開リストも併せて見る (既定 ~/.config/nox/private-names.sha256、
-環境変数 NOX_PRIVATE_NAMES で変えられる)。所属先など、ハッシュでもリポジトリに置くと
-候補の総当たりで関係が知られてしまう名前はこちらへ入れる。書式は禁止リストと同じで、
---add-private で追記できる。無ければ飛ばす (CI には無いので、止めるのは手元のフックだけ)。
+環境変数 NOX_PRIVATE_NAMES で変えられる)。ハッシュでもリポジトリに置きたくない名前は
+こちらへ入れる。書式は禁止リストと同じで、--add-private で追記できる。
+無ければ飛ばす (CI には無いので、止めるのは手元のフックだけ)。
 
-もう 1 つ、所属組織の文脈を示す語 (org-context-terms.txt。平文) も見る。名前を伏せても、
-組織内での取り組みだと分かる書き方 (展開の経緯・役割・体制など) から書き手の勤め先は推測できるため。
-語そのものは秘密ではないので平文で置く。英数字だけの語は語の境界で、それ以外は部分文字列で照合する。
-手元にだけ置く追加の語は ~/.config/nox/private-terms.txt (環境変数 NOX_PRIVATE_TERMS で変えられる)。
+手元の追加の禁止語 (既定 ~/.config/nox/private-terms.txt、環境変数 NOX_PRIVATE_TERMS で変えられる。
+平文で 1 行 1 語) も見る。英数字だけの語は語の境界で、それ以外は部分文字列で照合する。
+これも CI には無い。
 
 使い方:
   check-external-names.py --blobs          標準入力の "<path>\\t<blob-ish>" を検査 (scan.sh と同じ形式)
@@ -65,7 +64,6 @@ HERE = pathlib.Path(__file__).resolve().parent
 LIST_PATH = HERE / "external-names.sha256"
 PRIVATE_LIST_PATH = pathlib.Path(
     os.environ.get("NOX_PRIVATE_NAMES") or pathlib.Path.home() / ".config" / "nox" / "private-names.sha256")
-TERMS_PATH = HERE / "org-context-terms.txt"
 PRIVATE_TERMS_PATH = pathlib.Path(
     os.environ.get("NOX_PRIVATE_TERMS") or pathlib.Path.home() / ".config" / "nox" / "private-terms.txt")
 SALT = "nox-external-name:"
@@ -79,8 +77,7 @@ HINT_TERMS = ("講演",)
 # github-templates では git-hooks/、共通化する前の Nox では tools/git-hooks/ にあるので末尾で見る。
 # 禁止リスト (external-names.sha256) は平文の名前を持たないはずなので、外さずに検査する。
 SELF_SUFFIX = "git-hooks/check-external-names.py"
-# 文脈語の一覧そのもの。語を平文で持つので対象から外す。
-SELF_SUFFIXES = (SELF_SUFFIX, "git-hooks/org-context-terms.txt")
+SELF_SUFFIXES = (SELF_SUFFIX,)
 
 TOKEN_RE = re.compile(r"[0-9a-z]+|[ァ-ヺー]+")
 TOKEN_ONLY_RE = re.compile(r"(?:[0-9a-z]|[ァ-ヺー])+")
@@ -186,7 +183,7 @@ def find_in_line(line: str, names: NameList, hints: bool = True) -> str | None:
 
 
 class Terms:
-    """所属組織の文脈を示す語。平文の一覧から読む。"""
+    """手元の追加の禁止語。平文の一覧から読む。"""
 
     def __init__(self) -> None:
         self.substrings: list[str] = []
@@ -216,19 +213,17 @@ class Terms:
 
 
 def load_terms() -> Terms | None:
-    # 組織の文脈を書いてよい非公開リポジトリ (フックが手元の org-context-allowed.txt で判定して渡す)。
-    if os.environ.get("NOX_ALLOW_ORG_CONTEXT") == "1":
+    # この検査を外す非公開リポジトリ (フックが手元の private-terms-allowed.txt で判定して渡す)。
+    if os.environ.get("NOX_ALLOW_PRIVATE_TERMS") == "1":
         return None
     terms = Terms()
-    if TERMS_PATH.exists():
-        terms.load(TERMS_PATH)
     if PRIVATE_TERMS_PATH.exists():
         terms.load(PRIVATE_TERMS_PATH)
     return terms
 
 
 class Checks:
-    """照合するリストの組。公開の禁止リストと手元にだけある非公開リスト、所属組織の文脈語。"""
+    """照合するリストの組。公開の禁止リストと手元にだけある非公開リスト、手元の追加の禁止語。"""
 
     def __init__(self, names: NameList, private: NameList | None, terms: Terms | None = None) -> None:
         self.names = names
@@ -247,13 +242,13 @@ def scan_text(label: str, text: str, checks: Checks) -> int:
         if checks.private is not None:
             hit = find_in_line(line, checks.private, hints=False)
             if hit:
-                print(f"  [PRIVATE-NAME] {label}:{no}\n    {hit} — 手元の非公開リストの名前 (所属先など)", file=sys.stderr)
+                print(f"  [PRIVATE-NAME] {label}:{no}\n    {hit} — 手元の非公開リストの名前", file=sys.stderr)
                 found += 1
                 continue
         if checks.terms is not None:
             hit = checks.terms.find(line)
             if hit:
-                print(f"  [WORKPLACE-CONTEXT] {label}:{no}\n    「{hit}」 — 所属組織の文脈を示す語", file=sys.stderr)
+                print(f"  [PRIVATE-TERM] {label}:{no}\n    「{hit}」 — 手元の追加の禁止語", file=sys.stderr)
                 found += 1
     return found
 
@@ -483,9 +478,8 @@ def main() -> int:
 
     if found:
         print(
-            "\n  外部資料の名前や、手元の非公開リストの名前 (所属先など) は書かないこと。\n"
-            "  所属組織の文脈を示す語 (WORKPLACE-CONTEXT) は、誰の・どこの取り組みかが読み取れない\n"
-            "  一般的な書き方に直す。名前を伏せても、経緯・役割・体制から勤め先は推測できる。\n"
+            "\n  外部資料の名前や、手元の非公開リストの名前は書かないこと。\n"
+            "  手元の追加の禁止語 (PRIVATE-TERM) は、その語を使わない一般的な書き方に直す。\n"
             "  設計の説明は資料名を出さずに自分の言葉で書く。\n"
             "  コミットメッセージなら書き直してから push する (git commit --amend / rebase)。",
             file=sys.stderr)
