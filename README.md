@@ -160,6 +160,7 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
   noxitro のリポジトリから、ほかの所有者の URL やリモート (`git push https://github.com/someone/x.git`、`git push fork`) へ
   push するものは止める。検査してよい push 先なら、人がそのリポジトリで `git config nox.hooks true` にする。
   origin があり、origin も push 先も noxitro のものでなければ (公開リポジトリを clone した人の push)、共通のフックの対象外なので何も確かめずに通す。
+  ただし共通のフック (本体) が入っていない環境では、ここへ来る前に入口が push を止める (下の「入口と本体」)。
 - **常に止めるもの**: `git send-pack`、`git lfs push`、`gh api` での contents / git への書き込み。
   `gh api` は宛先 (`/contents/` か `/git/` を含むか) とメソッドで見る。`-X GET` と明示した読み取りや、
   本文・ほかのコマンドに同じ文字列が出てくるだけのものは止めない。
@@ -175,10 +176,23 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
   (サーバー名が ID になっている GitHub の接続では、この 2 つは止まらない)。
 - Bash・PowerShell・MCP のすべての呼び出しで走るが、push などの語を含まない入力は Python を起動せずに抜ける。
 - Python (`python3` か `python`。pre-push と同じ) が無い環境では、push に関係しうる入力をすべて止める (判定できないまま通さない)。
-- フック自体が起動できないとき (Git Bash の無い Windows では、フックが PowerShell で走って `bash` を起動できない) も、
-  `onFailure: "block"` で止める側に倒す。このとき Bash・PowerShell・MCP のツールがすべて止まるので、Git for Windows を入れる。
-  `onFailure` は Claude Code 2.1.295 から。
 - `permissions.deny` は core.hooksPath と nox.hooks を書き換える `git config` (`--unset` を含む) を止める (読むのは止めない)。
+  共有の clone (`~/.config/nox/`) をファイル編集のツールで書き換えるのも止める (`Edit(...)` の規則。Write も含む。Bash 経由の書き換えは止まらない)。
+- **入口と本体**: 各リポジトリの `.claude/hooks/push-guard.sh` は入口だけで、判定の本体はこのリポジトリの `claude-hooks/` にある。
+  入口は `core.hooksPath` (共通の `git-hooks/`) の隣の `claude-hooks/push-guard.sh` に、すべての入力をそのまま渡す (何を見るかは本体が決める)。
+  本体を直すときはこのリポジトリだけを直せばよく、各リポジトリには配り直さない (web は次のセッションから、手元は共有の clone を更新したときから効く)。
+  本体が見つからない (共通のフックが入っていない、共有の clone が古い) ときは、入口が push に関係しうる入力だけを止める。
+- **フックが動かないとき**: `settings.json` の PreToolUse には `"onFailure": "block"` と `"timeout": 30` を付けている。
+  入口のスクリプトが無い・起動できない・時間切れのときに、ツールの呼び出しを通さずに止めるため
+  (付けないと、フックの失敗は止めない扱いになる)。`onFailure` には Claude Code v2.1.295 以降が要る
+  (それより古い版でこのキーがどう扱われるかは、公式の文書に書かれておらず確かめていない)。
+  Git Bash の無い Windows では `bash` を起動できず、すべてのツールの呼び出しが止まる (推測。Git for Windows を入れる)。
+  そのため `apply-templates.sh` は、入口 2 つを入れられないリポジトリには `settings.json` も入れない
+  (`settings.json` だけを入れられないときは、入口は以前の `settings.json` のままでも動くので入れる)。
+- **かかる時間**: 入口は、本体が見つかればすべての呼び出しを本体に渡すので、push に関係しない呼び出しでも
+  1 回あたり 0.2 秒ほどかかる (Windows の Git Bash で実測)。本体で検査を足したときに、入口を配り直さずに済ませるため。
+- **効かない場面**: Claude Code on the web の複数リポジトリのセッションと、プロジェクトのスレッドでは、
+  リポジトリの `.claude/settings.json` のフックと permissions が読まれないので、push-guard も session-start も動かない。
 
 CI の Secret scan が手元より狭いところ: このマシンのユーザー名とホスト名 (CI ではランナーのものになる)、
 手元にだけ置く非公開リスト (`private-names.sha256`・`private-terms.txt`) は見ない。
@@ -263,6 +277,8 @@ sh ~/.config/nox/github-templates/git-hooks/install.sh
 ```
 
 更新は `git -C ~/.config/nox/github-templates pull` だけでよい。
+雛形の `.claude/` を入れたリポジトリで Claude Code を起動すると、SessionStart がこの clone を 6 時間に 1 回まで
+fast-forward で更新する (`main` をチェックアウトしていて、追跡しているファイルに変更が無いときだけ。それ以外は何もしない)。
 gitleaks は Windows なら `winget install Gitleaks.Gitleaks` で入れる。無い場合は pre-commit では警告し、pre-push では止める。
 
 旧方式 (リポジトリの `tools/git-hooks` を `core.hooksPath` に設定) のリポジトリでは、
@@ -284,8 +300,11 @@ gitleaks は Windows なら `winget install Gitleaks.Gitleaks` で入れる。�
 | `.editorconfig` | 文字コードの既定 (`bom_policy.py` と揃える)。改行コードは決めない |
 | `SECURITY.md` | 脆弱性の報告先 (Private vulnerability reporting)。使っている対策だけ表に残す |
 | `AGENTS.snippet.md` | 各リポジトリの AGENTS.md / CLAUDE.md に写す共通の決まり (AI はマージしない、など) |
-| `.claude/settings.json`、`.claude/hooks/session-start.sh` | Claude Code on the web のセッション開始時に、このリポジトリを clone してフックと gitleaks を入れる (再開・`/clear`・圧縮のときは更新を取りに行かない) |
-| `.claude/hooks/push-guard.sh`・`push-guard.py` (`settings.json` の PreToolUse と `permissions.deny`) | 手元でも web でも、Claude Code の push が pre-push を通らずに外へ出るのを止める (上の「push の前に止める」)。テストは `tests/push-guard.sh` |
+| `.claude/settings.json`、`.claude/hooks/session-start.sh` | SessionStart の入口。Claude Code on the web では、このリポジトリを clone (あれば更新) して本体 `claude-hooks/session-start.sh` を呼び、フックと gitleaks を入れる。手元では共有の clone を更新する (上の「手元で有効にする」) |
+| `.claude/hooks/push-guard.sh` (`settings.json` の PreToolUse と `permissions.deny`) | PreToolUse の入口。本体 `claude-hooks/push-guard.sh` を呼び、手元でも web でも、Claude Code の push が pre-push を通らずに外へ出るのを止める (上の「push の前に止める」)。テストは `tests/push-guard.sh` |
+
+入口 (`.claude/hooks/` の 2 つ) と `settings.json` は、本体を呼ぶだけでほぼ変えない。本体 (`claude-hooks/`) を直しても配り直しは要らない。
+入口と本体の約束 (本体の置き場所、入力は標準入力、結果は終了コードと標準出力・標準エラー) を変えると、全リポジトリへの配り直しになる。
 
 リポジトリ固有の除外は、各リポジトリのルートに置く。
 
@@ -342,10 +361,12 @@ OWNER=noxitro REPOS=all SETS=secret-scan,file-format bash scripts/apply-template
 | `workflow-lint` | `.github/workflows/workflow-lint.yml` |
 | `dependency-review` | `.github/workflows/dependency-review.yml` (非公開リポジトリには入れない) |
 | `claude` | `.github/workflows/claude.yml` |
-| `session-start` | `.claude/settings.json`、`.claude/hooks/session-start.sh`、`.claude/hooks/push-guard.sh`、`.claude/hooks/push-guard.py` |
+| `session-start` | `.claude/settings.json`、`.claude/hooks/session-start.sh`、`.claude/hooks/push-guard.sh` (以前の雛形の `.claude/hooks/push-guard.py` は消す) |
 
-- 既にあって中身が違うファイルは上書きしない (`OVERWRITE=true` で上書き。`.claude/settings.json` は除く)。
-  `.claude/settings.json` は、以前の雛形そのままのときだけ新しい雛形に置き換える (ほかの設定が入っていれば、手で足すよう PR の本文に残す)。
+- 既にあって中身が違うファイルは、以前の雛形のどれかと同じ中身 (このリポジトリの履歴で見る。改行コードの違いは無視) なら
+  新しい雛形に置き換え、そうでなければ上書きしない (`OVERWRITE=true` で上書き。`.claude/settings.json` は除く)。
+  `.claude/settings.json` は、以前の雛形そのままのときだけ新しい雛形に置き換える (ほかの設定が入っていれば、手で合わせるよう PR の本文に残す)。
+  雛形から外したファイルは、以前の雛形そのままのときだけ消す。
   `.gitignore` で外しているパスにも入れない。どちらも PR の本文に残す。
 - PR のブランチは `templates/apply`。流し直すと、開いている PR の中身が置き換わる。マージは人が行う。
 - `SECURITY.md`・PR テンプレート・`dependabot.yml`・`.editorconfig` はリポジトリごとに中身を直すので配らない。

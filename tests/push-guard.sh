@@ -1,6 +1,7 @@
 #!/bin/bash
-# templates/.claude/hooks/push-guard.sh の回帰テスト。self-check から呼ぶ。手元でも bash tests/push-guard.sh で動く。
-# 一時的なリポジトリを作り、core.hooksPath をこのリポジトリの git-hooks/ に向けて試す。
+# .claude/hooks/push-guard.sh (入口) と claude-hooks/push-guard.sh (本体) の回帰テスト。self-check から呼ぶ。手元でも bash tests/push-guard.sh で動く。
+# 一時的なリポジトリを作り、core.hooksPath をこのリポジトリの git-hooks/ に向けて、その中で入口を呼ぶ
+# (入口は core.hooksPath の隣の claude-hooks/ から本体を探す)。
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 G="$ROOT/templates/.claude/hooks/push-guard.sh"
@@ -17,7 +18,7 @@ fails=0
 run() {
   exp=$1 tool=$2 cmd=$3
   json=$("$PY" -c 'import json,sys;print(json.dumps({"tool_name":sys.argv[1],"tool_input":{"command":sys.argv[2]},"cwd":sys.argv[3]}))' "$tool" "$cmd" "$CWD")
-  out=$(printf '%s' "$json" | bash "$G" 2>&1); rc=$?
+  out=$(printf '%s' "$json" | (cd "${RUN_DIR:-$T}" && bash "$G") 2>&1); rc=$?
   got=allow; [ "$rc" -eq 2 ] && got=deny; { [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; } && got="error($rc)"
   if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '"permissionDecision": *"ask"'; then got=ask; fi
   if [ "$got" = "$exp" ]; then
@@ -240,11 +241,15 @@ git -C "$T" config --unset branch.work.pushRemote
 run allow Bash "git push"
 # nox.hooks = true なら pre-push が検査するので通す
 git -C "$T" config nox.hooks true; run allow Bash "git push fork work/x"; git -C "$T" config --unset nox.hooks
-# このリポジトリも push 先もほかの人のもの (clone した人の push) は、共通のフックが無くても止めない
+# このリポジトリも push 先もほかの人のもの (clone した人の push) は、本体の検査をせずに通す
 git -C "$T" remote set-url origin https://github.com/someone-else/example
+git -C "$T" config nox.hooks false
+run allow Bash "git push origin work/x"
+run deny Bash "git push https://github.com/noxitro/example.git work/x"
+git -C "$T" config --unset nox.hooks
+# 共通のフックが入っていなければ、本体へ行く前に入口が止める
 git -C "$T" config --unset core.hooksPath
-GIT_CONFIG_GLOBAL=/dev/null run allow Bash "git push origin work/x"
-GIT_CONFIG_GLOBAL=/dev/null run deny Bash "git push https://github.com/noxitro/example.git work/x"
+GIT_CONFIG_GLOBAL=/dev/null run deny Bash "git push origin work/x"
 git -C "$T" config core.hooksPath "$HOOKS"
 git -C "$T" remote set-url origin https://github.com/noxitro/example
 git -C "$T" remote remove fork
@@ -255,10 +260,9 @@ run deny Bash "git push origin work/x"; run deny Bash "git push"
 git -C "$T" config --unset-all remote.origin.pushurl
 # origin が無いリポジトリ: リモートが 1 つだけなら git push はそこへ行く。ほかの所有者への push は clone した人のものとして通さない
 git -C "$T" remote rename origin upstream
-git -C "$T" config --unset core.hooksPath
-GIT_CONFIG_GLOBAL=/dev/null run deny Bash "git push"
-git -C "$T" config core.hooksPath "$HOOKS"
 run allow Bash "git push"
+git -C "$T" remote set-url upstream https://github.com/someone-else/example
+run deny Bash "git push"
 git -C "$T" remote remove upstream
 for c in "git push https://github.com/someone-else/x.git main" "gh repo create someone-else/foo --private --source=. --push"; do
   run deny Bash "$c"
@@ -273,7 +277,7 @@ mkdir -p "$NOPY"
 for t in python3 python; do printf '#!/bin/sh\nexit 1\n' > "$NOPY/$t"; chmod +x "$NOPY/$t"; done
 nopy() {
   exp=$1 json=$2
-  printf '%s' "$json" | PATH="$NOPY:$PATH" bash "$G" >/dev/null 2>&1; rc=$?
+  printf '%s' "$json" | (cd "$T" && PATH="$NOPY:$PATH" bash "$G") >/dev/null 2>&1; rc=$?
   got=allow; [ "$rc" -eq 2 ] && got=deny
   if [ "$got" = "$exp" ]; then
     printf 'ok   %-5s (no python) %s\n' "$got" "$json"
@@ -285,6 +289,49 @@ nopy() {
 nopy deny '{"tool_name":"Bash","tool_input":{"command":"git push --no-verify origin x"},"cwd":"."}'
 nopy deny '{"tool_name":"mcp__github__push_files","tool_input":{},"cwd":"."}'
 nopy allow '{"tool_name":"Bash","tool_input":{"command":"git status"},"cwd":"."}'
+
+# 入口: 本体 (<core.hooksPath>/../claude-hooks/push-guard.sh) が見つからないときは、push に関係しうる入力だけを止める。
+# global の設定を読まないようにして、core.hooksPath の無いリポジトリで試す。
+U="$T/no-hooks"
+git init -q "$U"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+RUN_DIR=$U
+run deny Bash "git push origin x"
+run deny mcp__github__push_files ""
+run allow Bash "git status"
+run allow Bash "git clone https://github.com/noxitro/github-templates"
+# core.hooksPath はあるが、隣に claude-hooks/ が無い (github-templates が古い)
+V="$T/old-templates"
+git init -q "$V"
+mkdir -p "$T/old/git-hooks"
+cp "$ROOT/git-hooks/pre-push" "$ROOT/git-hooks/enabled.sh" "$ROOT/git-hooks/scan.sh" "$T/old/git-hooks/"
+git -C "$V" config core.hooksPath "$(cd "$T/old/git-hooks" && { pwd -W 2>/dev/null || pwd; })"
+RUN_DIR=$V
+run deny Bash "git push origin x"
+run allow Bash "git status"
+# 相対パスの core.hooksPath は、リポジトリの最上位から解決する
+W="$T/relative"
+git init -q "$W"
+mkdir -p "$W/vendor"
+cp -R "$ROOT/git-hooks" "$ROOT/claude-hooks" "$W/vendor/"
+git -C "$W" config core.hooksPath vendor/git-hooks
+RUN_DIR=$W
+run allow Bash "git push origin x"
+run deny Bash "git push --no-verify origin x"
+# フックの作業ディレクトリが git の外のときは、global の core.hooksPath (~ 始まり) から本体を探す
+mkdir -p "$T/home/gt" "$T/outside"
+cp -R "$ROOT/git-hooks" "$ROOT/claude-hooks" "$T/home/gt/"
+printf '[core]\n\thooksPath = ~/gt/git-hooks\n' > "$T/global-config"
+(
+  export GIT_CONFIG_GLOBAL="$T/global-config" HOME="$T/home"
+  RUN_DIR="$T/outside"
+  before=$fails
+  run allow Bash "git push origin x"
+  run deny Bash "git push --no-verify origin x"
+  run allow Bash "git status"
+  [ "$fails" -eq "$before" ]
+) || fails=$((fails + 1))
+unset GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM RUN_DIR
 
 echo "failures: $fails"
 [ "$fails" -eq 0 ]
