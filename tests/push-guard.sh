@@ -19,6 +19,7 @@ run() {
   json=$("$PY" -c 'import json,sys;print(json.dumps({"tool_name":sys.argv[1],"tool_input":{"command":sys.argv[2]},"cwd":sys.argv[3]}))' "$tool" "$cmd" "$CWD")
   out=$(printf '%s' "$json" | bash "$G" 2>&1); rc=$?
   got=allow; [ "$rc" -eq 2 ] && got=deny; { [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; } && got="error($rc)"
+  if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '"permissionDecision": *"ask"'; then got=ask; fi
   if [ "$got" = "$exp" ]; then
     printf 'ok   %-5s %-10s %s\n' "$got" "$tool" "$(printf '%s' "$cmd" | head -1)"
   else
@@ -137,6 +138,35 @@ run allow Bash "git lfs pull"
 run deny Bash "$(printf 'cat <<EOF | bash\ngit push --no-verify\nEOF')"
 run deny Bash "$(printf 'cat <<EOF | sudo cat | sh -s\ngit push --no-verify\nEOF')"
 run allow Bash "$(printf 'cat <<EOF | tee notes.md\nrun git push --no-verify\nEOF')"
+# 既定ブランチの書き換え (--force-with-lease) と削除は、ユーザーに確認を求める (ask)
+git -C "$T" symbolic-ref HEAD refs/heads/main
+for c in "git push --force-with-lease origin main" "git push origin main --force-with-lease" \
+         "git push --force-with-lease=main origin main" "git push --force-with-lease origin HEAD:main" \
+         "git push --force-with-lease origin HEAD:refs/heads/main" "git push --force-with-lease origin HEAD" \
+         "git push --force-with-lease" "git push --force-with-lease origin" "git push -u --force-with-lease origin master" \
+         "git push --delete origin main" "git push -d origin master" "git push origin :main" \
+         "git push --force-with-lease origin work/x main"; do
+  run ask Bash "$c"
+done
+run ask PowerShell "git push --force-with-lease origin main"
+for c in "git push origin main" "git push origin HEAD" "git push" "git push -u origin main" \
+         "git push --force-with-lease origin main-next" "git push --force-with-lease origin HEAD:work/x" \
+         "git push --delete origin work/main"; do
+  run allow Bash "$c"
+done
+git -C "$T" symbolic-ref HEAD refs/heads/work/x
+run allow Bash "git push --force-with-lease"
+run allow Bash "git push --force-with-lease origin HEAD"
+# 既定ブランチの名前は refs/remotes/<remote>/HEAD から取る
+git -C "$T" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
+run ask Bash "git push --force-with-lease origin trunk"
+run allow Bash "git push --force-with-lease origin trunk-x"
+git -C "$T" symbolic-ref --delete refs/remotes/origin/HEAD
+run allow Bash "git push --force-with-lease origin trunk"
+# 確認を求める push でも、フックが入っていなければ止める
+git -C "$T" config core.hooksPath "$T/nowhere"; run deny Bash "git push --force-with-lease origin main"
+git -C "$T" config core.hooksPath "$HOOKS"
+
 # gh api: 宛先とメソッドで見る。読み取りと、本文やほかのコマンドに出てくるだけのものは止めない
 for c in 'gh api repos/{owner}/{repo}/contents/a.txt -X PUT --input f.json' \
          "gh api --method=put repos/o/r/contents/a.txt -f message=m" "gh api -XDELETE repos/o/r/contents/a.txt" \
