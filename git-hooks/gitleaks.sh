@@ -25,6 +25,10 @@ find_gitleaks() {
 }
 
 if ! GL=$(find_gitleaks); then
+  if [ "${NOX_REQUIRE_GITLEAKS:-}" = "1" ]; then
+    echo "  gitleaks が無いので push を止めた。winget install Gitleaks.Gitleaks などで導入する。" >&2
+    exit 1
+  fi
   echo "  note: gitleaks が無いので組み込みパターンのみで検査した。" >&2
   echo "        導入すると検出範囲が広がる: winget install Gitleaks.Gitleaks" >&2
   exit 0
@@ -36,7 +40,7 @@ ROOT=$(git rev-parse --show-toplevel) || exit 1
 CONFIG="$ROOT/.gitleaks.toml"
 [ -f "$CONFIG" ] || CONFIG="$(dirname "$0")/gitleaks.toml"
 
-out=$(mktemp) || exit 0
+out=$(mktemp) || { echo "gitleaks: 一時ファイルを作成できない" >&2; exit 1; }
 trap 'rm -f "$out"' EXIT INT TERM
 
 if "$GL" git "$ROOT" --config "$CONFIG" --no-banner --redact --exit-code 1 "$@" >"$out" 2>&1; then
@@ -47,7 +51,7 @@ cat "$out" >&2
 cat >&2 <<'MSG'
 
   --------------------------------------------------------------------
-  gitleaks が秘密情報を検出した。上の出力を確認すること。
+  gitleaks が秘密情報を検出したか、検査に失敗した。上の出力を確認すること。
   誤検知ならリポジトリの .gitleaks.toml の allowlist に足す。
   --------------------------------------------------------------------
 MSG
