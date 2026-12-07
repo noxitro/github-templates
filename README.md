@@ -412,6 +412,7 @@ Actions のワークフローにはしていない。`GITHUB_TOKEN` はほかの
 
 - Windows なら `scripts/template-status.bat` をダブルクリックする。HTML の表を作ってブラウザで開く (列の見出しで並べ替え、上の欄で絞り込み)。
 - コマンドなら `python scripts/template-status.py [--repos a,b] [--format html|md] [--out FILE] [--open]`。
+- 各列 (session-start など) が何をするものか、無いとどうなるか、各状態の意味は、表の上の「各列の意味」に出る。HTML では列の見出しにマウスを載せても出る。列を足したら `COLUMN_HELP` にも足す (テストで確かめる)。
 - 取得に失敗したものは「⚠️ 取得失敗」と出し、理由を表の末尾に並べる。
 - `.bat` は ASCII だけで書く (cmd.exe は .bat の中の日本語を読み違えて、行を壊すことがある)。
 

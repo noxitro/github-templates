@@ -219,7 +219,48 @@ def inspect(repo: dict, owner: str, versions: dict[str, tuple[str, set[str]]], r
     return row
 
 
+# 各列が何か。表だけ見て「session-start って?」とならないように、表の前に出し、HTML では見出しの title にも入れる。
+# (列, 何をするものか, 無いとどうなるか)
+COLUMN_HELP = [
+    ("session-start",
+     ("Claude Code のフックの入口 (.claude/settings.json と .claude/hooks/*.sh)。"
+      "Claude が push や gh・GitHub の MCP で書き込む前に、github-templates の検査を通す。"
+      "クラウドの Claude Code では、セッションの開始時に検査を入れる"),
+     "クラウドの Claude Code の push と、Claude が書く PR・Issue の本文が検査されない (手元の git の操作は共通のフックが見る)"),
+    ("secret-scan",
+     "push と PR ごとに、GitHub Actions で秘密情報 (gitleaks) と禁止リストの名前を探す",
+     "手元のフックを通らずに入ったもの (別の端末・--no-verify など) に気付けない"),
+    ("file-format",
+     "push と PR ごとに、BOM と改行コード (LF / CRLF) が決まりどおりかを見る",
+     "改行の混在や BOM の付け外しが、気付かれずに入る"),
+    ("workflow-lint",
+     ".github/ を変えたときに、ワークフローを actionlint で、そこから呼ぶスクリプトを ruff で検査する",
+     "ワークフローの書き間違いが、実際に走って失敗するまで分からない"),
+    ("dependency-review",
+     "PR で増える依存の、既知の脆弱性とライセンスを見る。公開リポジトリだけで動く (非公開は — 対象外)",
+     "脆弱性のある依存や、ライセンスの合わない依存が PR で入る"),
+    ("claude",
+     "PR のコメントを /claude で始めたときだけ、Claude がレビューや質問への回答をする (任意)",
+     "PR の上で Claude を呼べないだけで、困ることは無い"),
+    ("ruleset",
+     ("既定ブランチを守るルールセット (削除と force-push の禁止、PR を通した変更だけ)。"
+      "非公開リポジトリは GitHub Free では使えない (— 対象外)"),
+     "既定ブランチへの直接の push や force-push が止まらない"),
+]
+COLUMN_TITLE = {c: what for c, what, _ in COLUMN_HELP}
+
 LEGEND = ("latest", "old", "partial", "custom", "missing", "ignored", "na", "error")
+# 各状態が何か (凡例の説明)。
+STATE_HELP = {
+    "latest": "今の雛形と同じ",
+    "old": "以前の雛形のまま。apply-templates.sh で今の版に置き換わる",
+    "partial": "apply-templates.sh で大半は揃うが、一部 (設定や、雛形から外したファイル) を手で合わせる",
+    "custom": "雛形と違う、そのリポジトリ独自の中身。上書きされないので手で見る",
+    "missing": "入っていない。apply-templates.sh で入る",
+    "ignored": ".gitignore で外していて入れられない",
+    "na": "そのリポジトリでは使えない・要らない",
+    "error": "GitHub から取得できなかった (末尾に理由)",
+}
 NOTES = [
     "🔄 古い・❌ 無し は `scripts/apply-templates.sh` で揃えられる。",
     ("🔧 一部手作業 は、apply-templates.sh がほかのファイルを揃えたうえで、"
@@ -273,6 +314,16 @@ def render_md(rows: list[dict], owner: str, now: str) -> str:
         "",
         *([f"- {t}" for t in todo(rows)] or ["- なし"]),
         "",
+        "## 各列の意味",
+        "",
+        "| 列 | 何をするものか | 無いと |",
+        "|---|---|---|",
+        *[f"| {c} | {what} | {without} |" for c, what, without in COLUMN_HELP],
+        "",
+        "| 状態 | 意味 |",
+        "|---|---|",
+        *[f"| {MARK[k]} | {STATE_HELP[k]} |" for k in LEGEND],
+        "",
         "## 集計",
         "",
         "| 列 | " + " | ".join(MARK[k] for k in LEGEND) + " |",
@@ -312,6 +363,11 @@ th { position:sticky; top:0; background:var(--head); cursor:pointer; user-select
 td.latest{background:var(--latest)} td.old{background:var(--old)} td.partial{background:var(--partial)}
 td.custom{background:var(--custom)} td.missing{background:var(--missing)} td.ignored{background:var(--ignored)}
 td.error{background:var(--error)} td.na{color:var(--muted)}
+.wrap + .wrap { margin-top:8px; }
+table.plain { white-space:normal; } table.plain th { cursor:auto; position:static; }
+td.help { color:var(--fg); min-width:16em; }
+.q { color:var(--muted); font-size:12px; font-weight:400; }
+summary { cursor:pointer; } summary h2 { display:inline; }
 """
 
 HTML_SCRIPT = """
@@ -332,8 +388,16 @@ document.querySelectorAll('#t th').forEach((th, i) => th.addEventListener('click
 def render_html(rows: list[dict], owner: str, now: str) -> str:
     esc = html.escape
     cols = list(SETS) + ["ruleset"]
+    def col_th(c: str) -> str:
+        return f"<th title='{esc(COLUMN_TITLE[c], quote=True)}'>{esc(c)} <span class='q'>?</span></th>"
+
+    help_rows = "".join(
+        f"<tr><th>{esc(c)}</th><td class='help'>{esc(what)}</td><td class='help'>{esc(without)}</td></tr>"
+        for c, what, without in COLUMN_HELP)
+    state_rows = "".join(
+        f"<tr><td class='{k}'>{esc(MARK[k])}</td><td class='help'>{esc(STATE_HELP[k])}</td></tr>" for k in LEGEND)
     summary = "".join(
-        f"<tr><th>{esc(c)}</th>"
+        f"<tr>{col_th(c)}"
         + "".join(f"<td class='{k}'>{[state_of(r, c) for r in rows].count(k)}</td>" for k in LEGEND) + "</tr>"
         for c in cols)
     body = "".join(
@@ -353,13 +417,20 @@ def render_html(rows: list[dict], owner: str, now: str) -> str:
 <ul>{"".join(f"<li>{esc(n)}</li>" for n in NOTES)}</ul>
 <h2>要対応</h2>
 <ul class="todo">{"".join(f"<li>{esc(t)}</li>" for t in todo(rows)) or "<li>なし</li>"}</ul>
+<details open><summary><h2>各列の意味</h2></summary>
+<p>表の見出しにマウスを載せても出る。</p>
+<div class="wrap"><table class="plain"><thead><tr><th>列</th><th>何をするものか</th><th>無いと</th></tr></thead>
+<tbody>{help_rows}</tbody></table></div>
+<div class="wrap"><table class="plain"><thead><tr><th>状態</th><th>意味</th></tr></thead>
+<tbody>{state_rows}</tbody></table></div>
+</details>
 <h2>集計</h2>
 <div class="wrap"><table><thead><tr><th>列</th>{"".join(f"<th>{esc(MARK[k])}</th>" for k in LEGEND)}</tr></thead>
 <tbody>{summary}</tbody></table></div>
 <h2>リポジトリごと</h2>
 <input id="q" type="search" placeholder="絞り込み (名前・状態)" aria-label="絞り込み">
 <div class="wrap"><table id="t"><thead><tr><th>リポジトリ</th><th>公開</th>
-{"".join(f"<th>{esc(c)}</th>" for c in cols)}<th>開いている雛形 PR</th></tr></thead>
+{"".join(col_th(c) for c in cols)}<th>開いている雛形 PR</th></tr></thead>
 <tbody>{body}</tbody></table></div>
 {err_html}
 <script>{HTML_SCRIPT}</script></body></html>
