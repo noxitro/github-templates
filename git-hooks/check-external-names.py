@@ -32,6 +32,9 @@
 平文で 1 行 1 語) も見る。英数字だけの語は語の境界で、それ以外は部分文字列で照合する。
 これも CI には無い。
 
+pre-push から呼ばれたとき (環境変数 NOX_PUSH_URL に push 先がある) は、push 先が公開なら
+非公開リポジトリの名前も見る (private_repos.py。一覧は gh から取って手元にハッシュで置く)。
+
 使い方:
   check-external-names.py --blobs          標準入力の "<path>\\t<blob-ish>" を検査 (scan.sh と同じ形式)
   check-external-names.py --message FILE   コミットメッセージを検査 (commit-msg フック)
@@ -59,6 +62,10 @@ import sys
 import threading
 import unicodedata
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import private_repos
 
 HERE = pathlib.Path(__file__).resolve().parent
 LIST_PATH = HERE / "external-names.sha256"
@@ -216,13 +223,32 @@ def load_terms() -> Terms | None:
     return terms
 
 
+def load_repo_guard() -> "private_repos.Guard | None":
+    """pre-push から呼ばれたとき (NOX_PUSH_URL に push 先がある) だけ、非公開リポジトリの名前を見る。
+
+    push 先が非公開なら見ない。一覧のキャッシュが無く gh でも取れないときは、警告して見ない
+    (クラウドのセッションや gh の無い端末で、push をすべて止めないため)。
+    """
+    url = os.environ.get("NOX_PUSH_URL")
+    if not url:
+        return None
+    import private_repos
+    guard = private_repos.Guard(private_repos.slug_of(url))
+    if not guard.available:
+        print("check-external-names: 非公開リポジトリの一覧を gh で取れないので、その名前の検査を飛ばした", file=sys.stderr)
+        return None
+    return guard if guard.active else None
+
+
 class Checks:
     """照合するリストの組。公開の禁止リストと手元にだけある非公開リスト、手元の追加の禁止語。"""
 
-    def __init__(self, names: NameList, private: NameList | None, terms: Terms | None = None) -> None:
+    def __init__(self, names: NameList, private: NameList | None, terms: Terms | None = None,
+                 repos: "private_repos.Guard | None" = None) -> None:
         self.names = names
         self.private = private
         self.terms = terms
+        self.repos = repos
 
 
 def scan_text(label: str, text: str, checks: Checks) -> int:
@@ -237,6 +263,12 @@ def scan_text(label: str, text: str, checks: Checks) -> int:
             hit = find_in_line(line, checks.private)
             if hit:
                 print(f"  [PRIVATE-NAME] {label}:{no}\n    {hit} — 手元の非公開リストの名前", file=sys.stderr)
+                found += 1
+                continue
+        if checks.repos is not None:
+            hit = checks.repos.find(line)
+            if hit:
+                print(f"  [PRIVATE-REPO] {label}:{no}\n    {hit} — 非公開リポジトリの名前 (公開リポジトリへの push)", file=sys.stderr)
                 found += 1
                 continue
         if checks.terms is not None:
@@ -458,7 +490,7 @@ def main() -> int:
     if os.environ.get("NOX_PRIVATE_TERMS") and not PRIVATE_TERMS_PATH.exists():
         print(f"check-external-names: NOX_PRIVATE_TERMS の指すファイルが無い: {PRIVATE_TERMS_PATH}", file=sys.stderr)
         return 2
-    names = Checks(names, private, load_terms())
+    names = Checks(names, private, load_terms(), load_repo_guard())
     try:
         if args.blobs:
             found = cmd_blobs(names)
@@ -472,7 +504,7 @@ def main() -> int:
 
     if found:
         print(
-            "\n  禁止リストや手元の非公開リストの名前は書かないこと。\n"
+            "\n  禁止リストや手元の非公開リストの名前、非公開リポジトリの名前は書かないこと。\n"
             "  手元の追加の禁止語 (PRIVATE-TERM) は、その語を使わない一般的な書き方に直す。\n"
             "  コミットメッセージなら書き直してから push する (git commit --amend / rebase)。",
             file=sys.stderr)

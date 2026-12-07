@@ -18,6 +18,9 @@ ZERO=0000000000000000000000000000000000000000
 status=0
 # 手元の追加の禁止語の検査を外す非公開リポジトリへの push なら、その検査だけを外す (enabled.sh)。
 nox_private_terms_allowed "${2:-}" && export NOX_ALLOW_PRIVATE_TERMS=1
+# 非公開リポジトリの名前の検査 (check-external-names.py → private_repos.py) に push 先を渡す。push 先が非公開なら見ない。
+NOX_PUSH_URL=${2:-}
+export NOX_PUSH_URL
 PY=$(sh "$DIR/find-python.sh")
 # 禁止リストの名前と手元の追加の禁止語の検査は Python でしか行えない。push の後の CI では公開に間に合わないので、
 # 検査できないまま通さずに止める。
