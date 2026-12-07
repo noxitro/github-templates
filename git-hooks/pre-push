@@ -19,10 +19,10 @@ status=0
 # 手元の追加の禁止語の検査を外す非公開リポジトリへの push なら、その検査だけを外す (enabled.sh)。
 nox_private_terms_allowed "${2:-}" && export NOX_ALLOW_PRIVATE_TERMS=1
 PY=$(sh "$DIR/find-python.sh")
-# 外部資料の名前と手元の追加の禁止語の検査は Python でしか行えない。push の後の CI では公開に間に合わないので、
+# 禁止リストの名前と手元の追加の禁止語の検査は Python でしか行えない。push の後の CI では公開に間に合わないので、
 # 検査できないまま通さずに止める。
 if [ -z "$PY" ]; then
-  echo "pre-push: Python が見つからないので、外部資料の名前の検査ができない。push を止めた" >&2
+  echo "pre-push: Python が見つからないので、禁止リストの名前の検査ができない。push を止めた" >&2
   echo "  Python 3 を入れてから push し直す (find-python.sh が python3 / python を探す)" >&2
   exit 1
 fi
@@ -55,7 +55,7 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
     range="$base..$local_sha"
   fi
 
-  # コミットメッセージに外部資料の名前が無いか。--no-verify で commit-msg を
+  # コミットメッセージに禁止リストの名前が無いか。--no-verify で commit-msg を
   # 飛ばしていても、公開される前にここで止める。
   "$PY" "$DIR/check-external-names.py" --commits "$range" || status=1
 

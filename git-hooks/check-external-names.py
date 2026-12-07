@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""外部資料 (発表・書籍・他社の製品や設計) の名前がリポジトリへ入るのを止める。
+"""禁止リストに登録した名前がリポジトリへ入るのを止める。
 
 名前そのものをこのリポジトリに書くと、検査の仕組みが漏えい元になる。
 そのため禁止する名前は external-names.sha256 にハッシュで置き、
@@ -70,10 +70,7 @@ SALT = "nox-external-name:"
 MAX_BYTES = 5 * 1024 * 1024
 MAX_JOIN = 3
 
-# 名前ではないが、外部資料からの引き写しを示す語。平文で置いてよい。
-HINT_TERMS = ("講演",)
-
-# 検査の仕組み自身。HINT_TERMS を平文で持つので対象から外す。
+# 検査の仕組み自身は対象から外す。
 # github-templates では git-hooks/、共通化する前の Nox では tools/git-hooks/ にあるので末尾で見る。
 # 禁止リスト (external-names.sha256) は平文の名前を持たないはずなので、外さずに検査する。
 SELF_SUFFIX = "git-hooks/check-external-names.py"
@@ -141,7 +138,7 @@ def list_entry(name: str) -> str:
         names = NameList()
         names.substrings.add(digest(word))
         names.lengths.add(len(word))
-    if find_in_line(name, names, hints=False) is None:
+    if find_in_line(name, names) is None:
         raise ValueError(
             f"この名前は登録しても検出できない: {name!r} "
             f"(英数字・カタカナの名前は {MIN_TOKEN_LEN} 文字以上、{MAX_JOIN} 語以内、語の間の区切りは 3 文字以内)")
@@ -152,12 +149,9 @@ def mask(word: str) -> str:
     return word[:1] + "*" * (len(word) - 1)
 
 
-def find_in_line(line: str, names: NameList, hints: bool = True) -> str | None:
+def find_in_line(line: str, names: NameList) -> str | None:
     """行の中で最初に見つかった禁止語 (伏せ字) を返す。"""
     norm = normalize(line)
-    for term in HINT_TERMS if hints else ():
-        if term in norm:
-            return term
     if names.substrings and CJK_RE.search(norm):
         text = compact(norm)
         for n in names.lengths:
@@ -236,11 +230,11 @@ def scan_text(label: str, text: str, checks: Checks) -> int:
     for no, line in enumerate(text.splitlines(), 1):
         hit = find_in_line(line, checks.names)
         if hit:
-            print(f"  [EXTERNAL-NAME] {label}:{no}\n    {hit} — 外部資料の名前 / 外部資料への言及", file=sys.stderr)
+            print(f"  [LISTED-NAME] {label}:{no}\n    {hit} — 禁止リストの名前", file=sys.stderr)
             found += 1
             continue
         if checks.private is not None:
-            hit = find_in_line(line, checks.private, hints=False)
+            hit = find_in_line(line, checks.private)
             if hit:
                 print(f"  [PRIVATE-NAME] {label}:{no}\n    {hit} — 手元の非公開リストの名前", file=sys.stderr)
                 found += 1
@@ -478,9 +472,8 @@ def main() -> int:
 
     if found:
         print(
-            "\n  外部資料の名前や、手元の非公開リストの名前は書かないこと。\n"
+            "\n  禁止リストや手元の非公開リストの名前は書かないこと。\n"
             "  手元の追加の禁止語 (PRIVATE-TERM) は、その語を使わない一般的な書き方に直す。\n"
-            "  設計の説明は資料名を出さずに自分の言葉で書く。\n"
             "  コミットメッセージなら書き直してから push する (git commit --amend / rebase)。",
             file=sys.stderr)
         return 1
