@@ -7,6 +7,8 @@ T=$(mktemp -d)
 trap 'rm -rf -- "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GITHUB_ACTIONS=true LOCALAPPDATA="$T"
+# 非公開リポジトリの名前の検査は tests/private-repos.sh で見る。ここでは手元の一覧も gh も使わない。
+export NOX_PRIVATE_REPOS="$T/no-private-repos" NOX_PRIVATE_REPOS_NO_SYNC=1
 mkdir -p "$HOME" "$T/bin" "$T/repo"
 SH=$(command -v sh)
 cat > "$T/bin/gitleaks" <<'EOF'

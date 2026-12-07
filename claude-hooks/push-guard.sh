@@ -43,18 +43,41 @@ deny() {
 
 input=$(cat)
 
+py=''
+find_py() {
+  [ -z "$py" ] || return 0
+  # pre-push (git-hooks/find-python.sh) と同じものを探す。
+  for c in python3 python; do
+    if "$c" -c 'import sys; sys.exit(sys.version_info[0] != 3)' >/dev/null 2>&1; then py=$c; return 0; fi
+  done
+  return 1
+}
+
+# GitHub に書く文章 (PR・Issue の本文など) に、非公開リポジトリの名前が入っていないか (name-guard.py)。
+# gh と、書き込みの名前を持つ MCP ツールの呼び出しのときだけ Python を起動する。Python が無ければ見ない
+# (push の判定は下で止める)。name-guard.py は止めるとき 10 を返す。それ以外の失敗 (例外など) も通さない。
+case "$input" in
+  *gh[[:space:]\'\\]*|*gh.exe*|*mcp__*__create_*|*mcp__*__update_*|*mcp__*__add_*|*mcp__*__merge_*|*mcp__*__edit_*|\
+  *mcp__*__submit_*|*mcp__*__post_*|*mcp__*__reply_*|*mcp__*__comment_*|*mcp__*__request_*|*mcp__*__fork_*|\
+  *mcp__*_write\"*)
+    if find_py; then
+      r=$(printf '%s' "$input" | "$py" "$(dirname "$0")/name-guard.py" 2>&1)
+      case $? in
+        0) ;;
+        10) echo "name-guard: $r" >&2; exit 2 ;;
+        *) echo "name-guard: 検査を完了できなかった: $r" >&2; exit 2 ;;
+      esac
+    fi
+    ;;
+esac
+
 case "$input" in
   *push*|*send-pack*|*gh*api*|*commit_files*|*create_or_update_file*|*delete_file*|*create_commit*|*update_file*) ;;
   *) exit 0 ;;
 esac
 
-py=''
-# pre-push (git-hooks/find-python.sh) と同じものを探す。
-for c in python3 python; do
-  if "$c" -c 'import sys; sys.exit(sys.version_info[0] != 3)' >/dev/null 2>&1; then py=$c; break; fi
-done
 # 読めないのに通さない。ここまで来た入力は push に関係しうる。
-[ -n "$py" ] || deny "Python が無く、入力を読めないので push かどうか判定できない (Python 3 を入れる)。"
+find_py || deny "Python が無く、入力を読めないので push かどうか判定できない (Python 3 を入れる)。"
 
 # 判定の本体は隣の push-guard.py (引用符の扱いや区切りの分割を sh で書くと誤りやすいため)。入力は標準入力で渡す。
 result=$(printf '%s' "$input" | "$py" "$(dirname "$0")/push-guard.py" 2>&1) || deny "入力を読めなかった: $result"

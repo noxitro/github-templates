@@ -8,6 +8,8 @@ G="$ROOT/templates/.claude/hooks/push-guard.sh"
 PY=$(command -v python3 >/dev/null 2>&1 && python3 -c 'import json' 2>/dev/null && echo python3 || echo python)
 T=$(mktemp -d)
 trap 'rm -rf -- "$T"' EXIT
+# 非公開リポジトリの名前の検査 (name-guard) は tests/private-repos.sh で見る。ここでは手元の一覧も gh も使わない。
+export NOX_PRIVATE_REPOS="$T/no-private-repos" NOX_PRIVATE_REPOS_NO_SYNC=1
 git -C "$T" init -q
 git -C "$T" remote add origin https://github.com/noxitro/example
 HOOKS=$(cd "$ROOT/git-hooks" && { pwd -W 2>/dev/null || pwd; })
