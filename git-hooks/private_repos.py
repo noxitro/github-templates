@@ -198,10 +198,13 @@ class Registry:
         if not self.full and not self.names:
             return None
         norm = unicodedata.normalize("NFKC", text).lower()
+        # 文字列の中に書いた改行・タブ (\n の 2 文字) の後ろの名前を、n と続けて 1 語にしない。
+        norm = re.sub(r"\\[nrt]", "  ", norm)
         words = [(m.start(), m.end(), clean(m.group())) for m in WORD_RE.finditer(norm)]
         for i, (_, end, word) in enumerate(words):
             if i + 1 < len(words) and words[i + 1][0] == end + 1 and norm[end] == "/":
-                full = word + "/" + words[i + 1][2]
+                # 持ち主の側の先頭の区切り (_owner/name_ の _) は落とす。名前の側は .github のように区切りで始まりうる。
+                full = word.lstrip("._-") + "/" + words[i + 1][2]
                 if digest(full) in self.full:
                     return mask(full)
             if self.names:
@@ -228,8 +231,9 @@ def pieces(word: str) -> Iterator[str]:
         return
     starts = [0] + [m.end() for m in seps]
     ends = [m.start() for m in seps] + [len(word)]
-    for s in starts:
-        for e in ends:
+    # starts[k] より後ろの終わりは ends[k] から (ends[k-1] は starts[k] の直前の区切りの手前で終わる)。
+    for k, s in enumerate(starts):
+        for e in ends[k:]:
             if e <= s:
                 continue
             if e - s > MAX_NAME:

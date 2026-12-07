@@ -112,9 +112,34 @@ run deny mcp__abc123__add_issue_comment '{"owner":"noxitro","repo":"public","bod
 run allow mcp__linear__create_issue '{"title":"secret-repo"}'
 run allow mcp__abc123__browser_click '{"text":"secret-repo"}'
 # 誤って止めない: 宛先の違う読み取りと、非公開の宛先
-run allow Bash "gh pr view 1 --repo noxitro/secret-repo; gh pr create --body ok"
+# 同じコマンドに非公開の名前があれば、別の呼び出しのものでも止める (全文で照合する。安全側の誤検出)
+run deny Bash "gh pr view 1 --repo noxitro/secret-repo; gh pr create --body ok"
 run allow Bash "GH_REPO=noxitro/secret-repo gh pr create --body 'noxitro/solo'"
 run allow Bash "echo high five"
+# 2 回目のレビューの指摘: 全文で照合する (引用符の数・変数・here-string・< ・{ } に左右されない)
+run deny Bash "gh api repos/{owner}/{repo}/issues/1/comments -f body='secret-repo'"
+run deny PowerShell "gh api repos/noxitro/public/issues -f title={x} -f body='secret-repo'"
+run deny Bash "$(printf 'gh pr create --body "$(cat <<%sEOF%s\nThe "a; b" option. Depends on secret-repo.\nEOF\n)"' "'" "'")"
+run deny Bash "$(printf 'gh pr create --body "$(cat <<%sEOF%s\nA 27" monitor\nsecret-repo\nEOF\n)"' "'" "'")"
+run deny Bash "$(printf 'gh pr create --body "$(cat <<%sEOF%s\nrun "tool --repo noxitro/secret-repo now" to see noxitro/solo\nEOF\n)"' "'" "'")"
+run deny Bash "BODY='uses secret-repo'; gh pr create --body \"\$BODY\""
+run deny PowerShell "\$b = 'secret-repo'; gh pr create --body \$b"
+run deny Bash "gh pr create --body-file - <<< 'secret-repo'"
+run deny Bash "gh pr create --body-file - < $B"
+run deny Bash "$(printf 'gh pr create --body-file - <<\\EOF\nsecret-repo\nEOF')"
+run deny Bash "gh gist create -p $B"
+run deny mcp__github__create_pull_request '{"owner":"noxitro","repo":"public","body":"Related:\nsecret-repo is used"}'
+run deny Bash "gh api repos/noxitro/public/issues -f body=\"Related:\\nsecret-repo\""
+run deny Bash "env GH_REPO=noxitro/public gh pr create --body secret-repo"
+run deny Bash "gh pr -R noxitro/public comment 1 --body secret-repo"
+run deny Bash "gh pr view 1 --repo noxitro/secret-repo; gh pr create --body 'secret-repo'"
+run deny mcp__abc123__create_issue '{"owner":"noxitro","repo":"public","body":"secret-repo"}'
+run deny Bash "gh	pr create --body secret-repo"
+check hit noxitro/public "_noxitro/solo_"
+# 誤って止めない
+run allow Bash "gh gist create $C --desc 'my notes'"
+run allow Bash "gh gist create $C 2>&1"
+run allow Bash "gh pr create --body-file \"$(native "$T")\\clean.md\""
 # 先頭が区切りの名前
 printf '%s\n' noxitro/secret-repo noxitro/solo Noxitro/My.App noxitro/.github | "$PY" "$ROOT/git-hooks/private_repos.py" import
 check hit noxitro/public "noxitro/.github を見る"
