@@ -243,6 +243,21 @@ def ordered(rows: list[dict]) -> list[dict]:
     return sorted(rows, key=lambda r: (r["private"], r["name"].lower()))
 
 
+def todo(rows: list[dict]) -> list[str]:
+    """表を読まなくても次にやることが分かる要約。数が 0 のものは出さない。"""
+    cells = [(r, c, s) for r in rows for c, s in r["sets"].items()]
+    items = [
+        (sum(1 for _, c, s in cells if c == "session-start" and s == "missing"),
+         "個のリポジトリに Claude Code のフックの入口が無い (apply-templates.sh の session-start で入る)"),
+        (sum(1 for _, _, s in cells if s == "old"), "か所が古い雛形のまま (apply-templates.sh で揃う)"),
+        (sum(1 for _, _, s in cells if s == "partial"), "か所は apply-templates.sh の後に一部を手で合わせる"),
+        (sum(1 for _, _, s in cells if s == "custom"), "か所が独自の中身 (上書きされないので手で見る)"),
+        (sum(1 for r in rows if r["pr"] and r["pr"] != "?"), "個の雛形 PR が開いたまま"),
+        (sum(1 for r in rows if r["errors"]), "個のリポジトリで取得に失敗した (末尾に理由)"),
+    ]
+    return [f"{n} {text}" for n, text in items if n]
+
+
 def render_md(rows: list[dict], owner: str, now: str) -> str:
     cols = list(SETS) + ["ruleset"]
     out = [
@@ -253,6 +268,10 @@ def render_md(rows: list[dict], owner: str, now: str) -> str:
         "凡例: " + " / ".join(MARK[k] for k in LEGEND),
         "",
         *[f"- {n}" for n in NOTES],
+        "",
+        "## 要対応",
+        "",
+        *([f"- {t}" for t in todo(rows)] or ["- なし"]),
         "",
         "## 集計",
         "",
@@ -283,7 +302,7 @@ HTML_STYLE = """
 body { margin:0; padding:16px; background:var(--bg); color:var(--fg);
   font:14px/1.5 system-ui, "Segoe UI", "Yu Gothic UI", sans-serif; }
 h1 { font-size:20px; margin:0 0 4px; } p, li { color:var(--muted); } ul { padding-left:20px; }
-.warn { color:var(--fg); font-weight:600; }
+.warn, .todo li { color:var(--fg); font-weight:600; }
 input { font:inherit; padding:6px 8px; width:min(320px, 100%); margin:8px 0; border:1px solid var(--line);
   border-radius:6px; background:var(--bg); color:var(--fg); }
 .wrap { overflow-x:auto; border:1px solid var(--line); border-radius:6px; }
@@ -332,6 +351,8 @@ def render_html(rows: list[dict], owner: str, now: str) -> str:
 <p>{esc(now)} に scripts/template-status.py で生成。
 <span class="warn">非公開リポジトリの名前を含むので、公開の場所へ貼らない。</span></p>
 <ul>{"".join(f"<li>{esc(n)}</li>" for n in NOTES)}</ul>
+<h2>要対応</h2>
+<ul class="todo">{"".join(f"<li>{esc(t)}</li>" for t in todo(rows)) or "<li>なし</li>"}</ul>
 <h2>集計</h2>
 <div class="wrap"><table><thead><tr><th>列</th>{"".join(f"<th>{esc(MARK[k])}</th>" for k in LEGEND)}</tr></thead>
 <tbody>{summary}</tbody></table></div>

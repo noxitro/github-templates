@@ -36,6 +36,9 @@ if "<x>&y" in html or "&lt;x&gt;&amp;y" not in html or "a: &lt;b&gt;" not in htm
     print("FAIL: HTML does not escape names and errors", file=sys.stderr)
     failures += 1
 md = ts.render_md([row], "o", "now")
+if "## 要対応" not in md or "1 個のリポジトリで取得に失敗した" not in md:
+    print("FAIL: Markdown does not summarize what to do", file=sys.stderr)
+    failures += 1
 if "## 取得に失敗したもの" not in md:
     print("FAIL: Markdown does not list errors", file=sys.stderr)
     failures += 1
