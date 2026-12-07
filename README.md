@@ -21,6 +21,7 @@
 | `scripts/file-format/` | `file-format.yml` の検査本体と、BOM を外す `strip-bom.py` |
 | `scripts/discord_webhook.py` | 共通ワークフローから失敗を Discord に流す |
 | `scripts/apply-templates.sh` | `templates/` の雛形を各リポジトリへ PR で配る (手元で実行) |
+| `scripts/template-status.py` | 各リポジトリへの雛形とルールセットの適用状態を一覧表にする (手元で実行、`template-status.bat` でダブルクリック起動) |
 | `templates/` | 各リポジトリに置く薄い設定 (共通ワークフローの呼び出し・Dependabot・SECURITY.md・PR テンプレートなど) |
 
 ## ブラウザだけで取り込む (Actions)
@@ -402,6 +403,32 @@ OWNER=noxitro REPOS=all SETS=secret-scan,file-format bash scripts/apply-template
 Actions のワークフローにはしていない。`GITHUB_TOKEN` はほかのリポジトリやワークフローのファイルに書けないので、
 全リポジトリに書けるトークンを Secret に置くことになり、それが漏れるとルールセットを素通りできる持ち主の権限で
 全リポジトリを書き換えられるため。自動にするなら、PAT ではなく対象と権限を絞った GitHub App を使う。
+
+### 適用状態を一覧で見る (`scripts/template-status.py`)
+
+各リポジトリの既定ブランチを GitHub の API で読み、雛形の組ごとの状態と、ルールセットの有無と、
+開いている雛形の PR (`templates/apply`) を表 (HTML か Markdown) にする。読むだけで、どのリポジトリも変えない。
+手元で `gh auth login` した状態で実行する。全リポジトリで 30 秒ほど (並列 8)。
+
+- Windows なら `scripts/template-status.bat` をダブルクリックする。HTML の表を作ってブラウザで開く (列の見出しで並べ替え、上の欄で絞り込み)。
+- コマンドなら `python scripts/template-status.py [--repos a,b] [--format html|md] [--out FILE] [--open]`。
+- 取得に失敗したものは「⚠️ 取得失敗」と出し、理由を表の末尾に並べる。
+- `.bat` は ASCII だけで書く (cmd.exe は .bat の中の日本語を読み違えて、行を壊すことがある)。
+
+| 表示 | 意味 |
+| --- | --- |
+| ✅ 最新 | 今の雛形と同じ中身 (改行コードの違いは無視する) |
+| 🔄 古い | 以前の雛形のどれかと同じ中身。`apply-templates.sh` を流せば置き換わる |
+| 🔧 一部手作業 | `apply-templates.sh` はほかのファイルを揃えるが、`.claude/settings.json` (独自の設定や `.gitignore` での除外) か、雛形から外したファイル (手で変えたもの) は手で合わせる |
+| ✏️ 独自 | どの版の雛形とも違う。`apply-templates.sh` は上書きしないので手で見る (session-start の組は、入口 `.claude/hooks/*.sh` が独自だと組ごと入れない) |
+| ❌ 無し | 入っていない |
+| ⛔ 除外 | ルートの `.gitignore` で外している |
+| — 対象外 | 入れない組 (非公開リポジトリの dependency-review) や、使えない機能 (無料プランの非公開リポジトリのルールセット) |
+
+表には非公開リポジトリの名前が入るので、既定の出力先はリポジトリの外 (一時フォルダの `nox-template-status.html` / `.md`) にしてあり、
+このリポジトリの中を出力先に指定すると止める。公開リポジトリへコミットしたり、公開の場所へ貼ったりしない。
+ルールセットは、同じ名前で有効 (`enforcement: active`) なものがあれば ✅ にする。中身までは比べない。
+表に出るのは、`gh` でログインしているアカウントから見えるリポジトリだけ。
 
 ## ファイル形式の検査
 

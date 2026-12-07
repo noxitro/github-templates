@@ -48,7 +48,7 @@ jobs:
             bash -n "$f" && echo "ok: $f"
           done
           python3 -m py_compile git-hooks/check-external-names.py git-hooks/push-objects.py git-hooks/private_repos.py
-          python3 -m py_compile git-hooks/fix-format.py scripts/discord_webhook.py scripts/file-format/*.py templates/.github/scripts/*.py claude-hooks/*.py
+          python3 -m py_compile git-hooks/fix-format.py scripts/discord_webhook.py scripts/template-status.py scripts/file-format/*.py templates/.github/scripts/*.py claude-hooks/*.py
       # Windows の sh は CRLF のスクリプトを読めない。.gitattributes で LF に固定しているが、
       # 既に CRLF で入ってしまったものはそれでは直らないので、ここで止める。
       - name: Line endings
@@ -86,6 +86,9 @@ jobs:
       - name: private-terms
         shell: bash
         run: bash tests/private-terms.sh
+      - name: template-status
+        shell: bash
+        run: bash tests/template-status.sh
       # このリポジトリの既定ブランチの全履歴を、CI の全履歴の検査と同じく .githooks-allow-commits 付きで見る。
       # 一覧の SHA が正しいことと、禁止語を足して古い履歴が当たり始めたことを、force push や手動実行を待たずに確かめる。
       - name: Default branch history
