@@ -1,6 +1,12 @@
 @echo off
-rem 各リポジトリへの雛形の適用状態を一覧表にして開く (scripts	emplate-status.py)。gh でログインしておく。
+rem template-status: writes the template status table as HTML and opens it (needs gh login).
+rem Keep this file ASCII only: cmd.exe misreads multibyte text in .bat files. Details: README.
 chcp 65001 >nul
 set PYTHONUTF8=1
-where py >nul 2>nul && (py -3 "%~dp0template-status.py" --open %*) || (python "%~dp0template-status.py" --open %*)
+where py >nul 2>nul
+if %errorlevel%==0 (
+  py -3 "%~dp0template-status.py" --format html --open %*
+) else (
+  python "%~dp0template-status.py" --format html --open %*
+)
 if errorlevel 1 pause

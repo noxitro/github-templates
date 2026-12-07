@@ -407,23 +407,28 @@ Actions のワークフローにはしていない。`GITHUB_TOKEN` はほかの
 ### 適用状態を一覧で見る (`scripts/template-status.py`)
 
 各リポジトリの既定ブランチを GitHub の API で読み、雛形の組ごとの状態と、ルールセットの有無と、
-開いている雛形の PR (`templates/apply`) を Markdown の表にする。読むだけで、どのリポジトリも変えない。
+開いている雛形の PR (`templates/apply`) を表 (HTML か Markdown) にする。読むだけで、どのリポジトリも変えない。
 手元で `gh auth login` した状態で実行する。全リポジトリで 30 秒ほど (並列 8)。
 
-- Windows なら `scripts/template-status.bat` をダブルクリックする。表を作って既定のアプリで開く。
-- コマンドなら `python scripts/template-status.py [--repos a,b] [--out FILE] [--open]`。
+- Windows なら `scripts/template-status.bat` をダブルクリックする。HTML の表を作ってブラウザで開く (列の見出しで並べ替え、上の欄で絞り込み)。
+- コマンドなら `python scripts/template-status.py [--repos a,b] [--format html|md] [--out FILE] [--open]`。
+- 取得に失敗したものは「⚠️ 取得失敗」と出し、理由を表の末尾に並べる。
+- `.bat` は ASCII だけで書く (cmd.exe は .bat の中の日本語を読み違えて、行を壊すことがある)。
 
 | 表示 | 意味 |
 | --- | --- |
 | ✅ 最新 | 今の雛形と同じ中身 (改行コードの違いは無視する) |
 | 🔄 古い | 以前の雛形のどれかと同じ中身。`apply-templates.sh` を流せば置き換わる |
-| ✏️ 独自 | どの版の雛形とも違う。`apply-templates.sh` は上書きしないので手で見る |
+| 🔧 一部手作業 | `apply-templates.sh` はほかのファイルを揃えるが、`.claude/settings.json` (独自の設定や `.gitignore` での除外) か、雛形から外したファイル (手で変えたもの) は手で合わせる |
+| ✏️ 独自 | どの版の雛形とも違う。`apply-templates.sh` は上書きしないので手で見る (session-start の組は、入口 `.claude/hooks/*.sh` が独自だと組ごと入れない) |
 | ❌ 無し | 入っていない |
 | ⛔ 除外 | ルートの `.gitignore` で外している |
 | — 対象外 | 入れない組 (非公開リポジトリの dependency-review) や、使えない機能 (無料プランの非公開リポジトリのルールセット) |
 
-表には非公開リポジトリの名前が入るので、既定の出力先はリポジトリの外 (一時フォルダの `nox-template-status.md`) にしてある。
-公開リポジトリへコミットしたり、公開の場所へ貼ったりしない。
+表には非公開リポジトリの名前が入るので、既定の出力先はリポジトリの外 (一時フォルダの `nox-template-status.html` / `.md`) にしてあり、
+このリポジトリの中を出力先に指定すると止める。公開リポジトリへコミットしたり、公開の場所へ貼ったりしない。
+ルールセットは、同じ名前で有効 (`enforcement: active`) なものがあれば ✅ にする。中身までは比べない。
+表に出るのは、`gh` でログインしているアカウントから見えるリポジトリだけ。
 
 ## ファイル形式の検査
 
