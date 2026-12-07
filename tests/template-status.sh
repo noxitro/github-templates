@@ -42,6 +42,17 @@ if "## 要対応" not in md or "1 個のリポジトリで取得に失敗した"
 if "## 取得に失敗したもの" not in md:
     print("FAIL: Markdown does not list errors", file=sys.stderr)
     failures += 1
+# 各列と各状態の説明が、表と同じ並びで漏れなく出ること (列を足したら説明も足す)
+cols = [*ts.SETS, "ruleset"]
+if [c for c, _, _ in ts.COLUMN_HELP] != cols or set(ts.STATE_HELP) != set(ts.LEGEND):
+    print("FAIL: COLUMN_HELP / STATE_HELP do not match the table columns and states", file=sys.stderr)
+    failures += 1
+if "## 各列の意味" not in md or any(f"| {c} | " not in md for c in cols):
+    print("FAIL: Markdown does not explain each column", file=sys.stderr)
+    failures += 1
+if "各列の意味" not in html or html.count("<th title='") != 2 * len(cols):
+    print("FAIL: HTML does not explain each column (section and header titles)", file=sys.stderr)
+    failures += 1
 print(f"failures: {failures}")
 sys.exit(1 if failures else 0)
 PY
