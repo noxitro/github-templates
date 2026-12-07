@@ -221,7 +221,9 @@ if [ "${1:-}" = "--one" ]; then
     echo "### マージしたあとにやること"
     echo
     for s in "${sets_done[@]}"; do todo_of "$s"; done
-    if [ "$private" = "true" ]; then
+    # ワークフローを足したときだけ書く (session-start の組だけのときは足していないので書かない)。
+    if [ "$private" = "true" ] &&
+      printf '%s\n' "${added[@]+"${added[@]}"}" | grep -q '^\.github/workflows/'; then
       echo "- 非公開リポジトリなので、追加したワークフローの実行時間は Actions の無料枠から引かれる"
     fi
     echo
