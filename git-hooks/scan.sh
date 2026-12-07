@@ -143,14 +143,14 @@ if grep -a -q -E "$SECRET_RE|$PERSONAL_RE|$NDA_RE" "$TMP/blobs.bin" \
   done < "$TMP/objs.txt"
 fi
 
-# --- 4. 外部資料の名前 -------------------------------------------------------
+# --- 4. 禁止リストの名前 -------------------------------------------------------
 # 名前はハッシュで持っているので grep では見られない。Python に任せる。
 # Python が無ければここでは飛ばす。pre-push は Python が無いと push を止めるので、公開の前には必ず見る。
 PY=$(sh "$(dirname "$0")/find-python.sh")
 if [ -n "$PY" ]; then
   "$PY" "$(dirname "$0")/check-external-names.py" --blobs < "$TMP/objs.txt" || FOUND=1
 else
-  echo "scan.sh: Python が見つからないので外部資料名 (と手元の非公開リスト) の検査を飛ばした" >&2
+  echo "scan.sh: Python が見つからないので禁止リストの名前 (と手元の一覧) の検査を飛ばした" >&2
 fi
 
 if [ "$FOUND" -ne 0 ]; then

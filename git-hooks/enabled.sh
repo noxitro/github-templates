@@ -45,14 +45,14 @@ nox_local_list() {
   tr -d '\r' < "$nox_list_file" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -v -e '^#' -e '^$'
 }
 
-# 組織の文脈を書いてよい非公開リポジトリか (手元の org-context-allowed.txt に載っているか)。
-# 載っていれば、所属組織の文脈を示す語の検査だけを外す (NOX_ALLOW_ORG_CONTEXT=1)。
+# 手元の追加の禁止語 (private-terms.txt) の検査を外す非公開リポジトリか
+# (手元の private-terms-allowed.txt に載っているか)。載っていれば、その検査だけを外す (NOX_ALLOW_PRIVATE_TERMS=1)。
 # 秘密情報・個人情報などほかの検査はそのまま効く。
 # 判定は push 先 / origin の URL で行うので、リポジトリの中身を書き換えても外せない。
-# 一覧は手元にしか無いので、クラウドのセッションではこの語の検査が外れない (安全側)。
-#   場所: ~/.config/nox/org-context-allowed.txt (NOX_ORG_CONTEXT_ALLOWED で変えられる)。1 行 1 つ <owner>/<repo>
-nox_org_context_allowed() {
+# 禁止語の一覧も、この一覧も手元にしか無い。クラウドのセッションや CI では、この検査そのものが行われない。
+#   場所: ~/.config/nox/private-terms-allowed.txt (NOX_PRIVATE_TERMS_ALLOWED で変えられる)。1 行 1 つ <owner>/<repo>
+nox_private_terms_allowed() {
   slug=$(nox_repo_slug "${1:-}")
   [ -n "$slug" ] || return 1
-  nox_local_list "${NOX_ORG_CONTEXT_ALLOWED:-}" org-context-allowed.txt | tr 'A-Z' 'a-z' | grep -qxF "$slug"
+  nox_local_list "${NOX_PRIVATE_TERMS_ALLOWED:-}" private-terms-allowed.txt | tr 'A-Z' 'a-z' | grep -qxF "$slug"
 }

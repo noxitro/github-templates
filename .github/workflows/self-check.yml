@@ -69,10 +69,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if git ls-files --error-unmatch git-hooks/org-context-allowed.txt >/dev/null 2>&1; then
-            echo "::error::git-hooks/org-context-allowed.txt は手元 (~/.config/nox/) に置く。リポジトリには置かない"
-            exit 1
-          fi
+          for f in private-terms.txt private-terms-allowed.txt private-names.sha256; do
+            if git ls-files --error-unmatch "git-hooks/$f" >/dev/null 2>&1; then
+              echo "::error::git-hooks/$f は手元 (~/.config/nox/) に置く。リポジトリには置かない"
+              exit 1
+            fi
+          done
           bad=$(tr -d '\r' < git-hooks/publish-gated.txt | grep -v -e '^#' -e '^[[:space:]]*$' | awk 'NF != 1' || true)
           if [ -n "$bad" ]; then
             echo "::error::publish-gated.txt には公開リポジトリの名前だけを書く (経由先の非公開リポジトリは手元の publish-gate.txt)"
@@ -81,6 +83,9 @@ jobs:
       - name: allow-commits
         shell: bash
         run: bash tests/allow-commits.sh
+      - name: private-terms
+        shell: bash
+        run: bash tests/private-terms.sh
       # このリポジトリの既定ブランチの全履歴を、CI の全履歴の検査と同じく .githooks-allow-commits 付きで見る。
       # 一覧の SHA が正しいことと、禁止語を足して古い履歴が当たり始めたことを、force push や手動実行を待たずに確かめる。
       - name: Default branch history

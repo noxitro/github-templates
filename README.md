@@ -107,21 +107,17 @@ CI のジョブ名はリポジトリごとに違うので、テンプレート�
 | 段階 | 検査 |
 |---|---|
 | pre-commit | user.email が noreply か / ステージした内容 (`scan.sh` と gitleaks) / 改行の混在と BOM を直す (`fix-format.py`、止めない) |
-| commit-msg | コミットメッセージに外部資料の名前・所属組織の文脈を示す語が無いか |
+| commit-msg | コミットメッセージに禁止リストの名前・手元の追加の禁止語が無いか |
 | pre-push | push する各コミットが追加・変更したファイル・コミットとタグのメタデータ・作成者とコミッターのメールアドレス・gitleaks。push 先が公開なら、非公開リポジトリの名前も |
 
 `scan.sh` が見るもの: 秘密情報 (鍵・トークン・接続文字列・Discord の Webhook URL)、
 個人情報 (ローカル絶対パス・個人メール・このマシンのユーザー名とホスト名。ユーザー名とホスト名は手元でだけ見る。CI で取れるのはランナーのもので、依存のパスに誤って当たるため)、
 ビルド生成物の混入、MIT と両立しないライセンス・他者の著作権表示、非公開 SDK の識別子、
-外部資料の名前 (`external-names.sha256` にハッシュで置く) と手元の非公開リスト
-(`~/.config/nox/private-names.sha256`、リポジトリには置かない)、
-所属組織の文脈を示す語 (`org-context-terms.txt`、平文)。
+禁止リストの名前 (`external-names.sha256` にハッシュで置く) と、手元にだけ置く一覧
+(非公開の名前 `private-names.sha256` と追加の禁止語 `private-terms.txt`。下の「手元にだけ置く一覧」)。
 
-最後のものは、名前を伏せていても「組織内での取り組み」「誰が推進して、どこへ配ったか」と
-読み取れる書き方を止めるための層。照合は語の一覧なので、経緯や体制を一般語だけで書いた文は
-すり抜ける。公開前には人 (またはエージェント) が「同じ組織の人が読んで書き手や対象の
-プロジェクトを推測できないか」を確かめる前提で、この検査はその取りこぼしを拾う。
-手元だけで足したい語は `~/.config/nox/private-terms.txt` (1 行 1 語) に書く。
+照合は語の一覧なので、一覧に無い言い回しはすり抜ける。公開前に人 (またはエージェント) が読んで
+確かめる前提で、この検査はその取りこぼしを拾う。
 誤検出はリポジトリの `.githooks-allow` でパスごとに外す。
 
 ### push の前に止める (原則)
@@ -240,19 +236,19 @@ pre-push は、Python または gitleaks が無いと push を止める。ファ
 
 ### 手元にだけ置く一覧 (`~/.config/nox/`)
 
-非公開リポジトリの名前を含む一覧は、公開しているこのリポジトリには置かない。
+非公開リポジトリの名前や、公開したくない語を含む一覧は、公開しているこのリポジトリには置かない。
 
 | ファイル | 中身 | 使うところ |
 |---|---|---|
-| `private-names.sha256` | 外部資料の名前 (ハッシュ) | `check-external-names.py` (`--add-private` で追記) |
-| `private-terms.txt` | 所属組織の文脈を示す語 (平文) | `check-external-names.py` |
-| `org-context-allowed.txt` | 所属組織の文脈を書いてよい非公開リポジトリ (`<owner>/<repo>`、1 行 1 つ)。載せたリポジトリでは上の語の検査だけを外す | `enabled.sh` (場所は `NOX_ORG_CONTEXT_ALLOWED` で変えられる) |
+| `private-names.sha256` | 公開したくない名前 (ハッシュ。書式は `external-names.sha256` と同じ) | `check-external-names.py` (`--add-private` で追記) |
+| `private-terms.txt` | 追加の禁止語 (平文、1 行 1 語) | `check-external-names.py` (場所は `NOX_PRIVATE_TERMS`) |
+| `private-terms-allowed.txt` | 追加の禁止語の検査を外す非公開リポジトリ (`<owner>/<repo>`、1 行 1 つ)。ほかの検査は外れない | `enabled.sh` (場所は `NOX_PRIVATE_TERMS_ALLOWED` で変えられる) |
 | `private-repos.sha256` | 非公開リポジトリの名前 (ハッシュ。gh から自動で作る) | `private_repos.py` (pre-push・`push-guard.sh`) |
 | `publish-gate.txt` | 非公開リポジトリを経由させる公開リポジトリと経由先 (`<公開> <非公開> <置き場> [<レビュー記録の置き場>]`) | `publish-gate.sh` (場所は `NOX_PUBLISH_GATE`) |
 
-`org-context-allowed.txt` に載せる前に、GitHub でそのリポジトリが private であることを確かめる。
-これらはクラウドのセッションや CI には無い。そのため、クラウドのセッションから `org-context-allowed.txt` に載せた
-リポジトリへ push すると、組織の文脈を示す語の検査で止まることがある (安全側)。
+`private-terms-allowed.txt` に載せる前に、GitHub でそのリポジトリが private であることを確かめる。
+これらはクラウドのセッションや CI には無いので、そこでは `private-names.sha256` と `private-terms.txt` の検査は行われない
+(止めるのは手元のフックだけ)。
 `publish-gate.sh` は、リポジトリの `git-hooks/publish-gated.txt` (公開リポジトリの名前だけ) に載った公開リポジトリへの push を、
 手元の `publish-gate.txt` に経由先が無い環境では止める。
 
@@ -451,14 +447,15 @@ GPL / LGPL / AGPL のライセンスがあれば失敗させる (`git-hooks/scan
 (「進めて」「全部やって」はマージの許可ではない)。ルールセットは承認数 0 なので、
 ユーザーの身元で動く AI のマージは仕組みでは止まらず、この決まりで止める。
 
-### 外部資料の名前を足す
+### 禁止リストに名前を足す
 
 ```sh
 python3 ~/.config/nox/github-templates/git-hooks/check-external-names.py --hash '<名前>'
 ```
 
-出力を `git-hooks/external-names.sha256` に追記する (全リポジトリに効く)。
-公開リポジトリにハッシュでも置きたくない名前は `--add-private` で手元の非公開リストへ入れる。
+出力を `git-hooks/external-names.sha256` に追記する (全リポジトリと CI に効く)。
+このファイルは公開されるので、コメントに名前や名前の種類を書かない。ハッシュは候補を総当たりすれば戻せるので、
+公開したくない名前は `--add-private` で手元の非公開リストへ入れる (CI では効かない)。
 
 ### gitleaks の版を上げる
 

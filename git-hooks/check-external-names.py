@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""外部資料 (発表・書籍・他社の製品や設計) の名前がリポジトリへ入るのを止める。
+"""禁止リストに登録した名前がリポジトリへ入るのを止める。
 
 名前そのものをこのリポジトリに書くと、検査の仕組みが漏えい元になる。
 そのため禁止する名前は external-names.sha256 にハッシュで置き、
@@ -24,14 +24,13 @@
 秘密にすることではない。
 
 リポジトリの外に置く非公開リストも併せて見る (既定 ~/.config/nox/private-names.sha256、
-環境変数 NOX_PRIVATE_NAMES で変えられる)。所属先など、ハッシュでもリポジトリに置くと
-候補の総当たりで関係が知られてしまう名前はこちらへ入れる。書式は禁止リストと同じで、
---add-private で追記できる。無ければ飛ばす (CI には無いので、止めるのは手元のフックだけ)。
+環境変数 NOX_PRIVATE_NAMES で変えられる)。ハッシュでもリポジトリに置きたくない名前は
+こちらへ入れる。書式は禁止リストと同じで、--add-private で追記できる。
+無ければ飛ばす (CI には無いので、止めるのは手元のフックだけ)。
 
-もう 1 つ、所属組織の文脈を示す語 (org-context-terms.txt。平文) も見る。名前を伏せても、
-組織内での取り組みだと分かる書き方 (展開の経緯・役割・体制など) から書き手の勤め先は推測できるため。
-語そのものは秘密ではないので平文で置く。英数字だけの語は語の境界で、それ以外は部分文字列で照合する。
-手元にだけ置く追加の語は ~/.config/nox/private-terms.txt (環境変数 NOX_PRIVATE_TERMS で変えられる)。
+手元の追加の禁止語 (既定 ~/.config/nox/private-terms.txt、環境変数 NOX_PRIVATE_TERMS で変えられる。
+平文で 1 行 1 語) も見る。英数字だけの語は語の境界で、それ以外は部分文字列で照合する。
+これも CI には無い。
 
 pre-push から呼ばれたとき (環境変数 NOX_PUSH_URL に push 先がある) は、push 先が公開なら
 非公開リポジトリの名前も見る (private_repos.py。一覧は gh から取って手元にハッシュで置く)。
@@ -72,22 +71,17 @@ HERE = pathlib.Path(__file__).resolve().parent
 LIST_PATH = HERE / "external-names.sha256"
 PRIVATE_LIST_PATH = pathlib.Path(
     os.environ.get("NOX_PRIVATE_NAMES") or pathlib.Path.home() / ".config" / "nox" / "private-names.sha256")
-TERMS_PATH = HERE / "org-context-terms.txt"
 PRIVATE_TERMS_PATH = pathlib.Path(
     os.environ.get("NOX_PRIVATE_TERMS") or pathlib.Path.home() / ".config" / "nox" / "private-terms.txt")
 SALT = "nox-external-name:"
 MAX_BYTES = 5 * 1024 * 1024
 MAX_JOIN = 3
 
-# 名前ではないが、外部資料からの引き写しを示す語。平文で置いてよい。
-HINT_TERMS = ("講演",)
-
-# 検査の仕組み自身。HINT_TERMS を平文で持つので対象から外す。
+# 検査の仕組み自身は対象から外す。
 # github-templates では git-hooks/、共通化する前の Nox では tools/git-hooks/ にあるので末尾で見る。
 # 禁止リスト (external-names.sha256) は平文の名前を持たないはずなので、外さずに検査する。
 SELF_SUFFIX = "git-hooks/check-external-names.py"
-# 文脈語の一覧そのもの。語を平文で持つので対象から外す。
-SELF_SUFFIXES = (SELF_SUFFIX, "git-hooks/org-context-terms.txt")
+SELF_SUFFIXES = (SELF_SUFFIX,)
 
 TOKEN_RE = re.compile(r"[0-9a-z]+|[ァ-ヺー]+")
 TOKEN_ONLY_RE = re.compile(r"(?:[0-9a-z]|[ァ-ヺー])+")
@@ -151,7 +145,7 @@ def list_entry(name: str) -> str:
         names = NameList()
         names.substrings.add(digest(word))
         names.lengths.add(len(word))
-    if find_in_line(name, names, hints=False) is None:
+    if find_in_line(name, names) is None:
         raise ValueError(
             f"この名前は登録しても検出できない: {name!r} "
             f"(英数字・カタカナの名前は {MIN_TOKEN_LEN} 文字以上、{MAX_JOIN} 語以内、語の間の区切りは 3 文字以内)")
@@ -162,12 +156,9 @@ def mask(word: str) -> str:
     return word[:1] + "*" * (len(word) - 1)
 
 
-def find_in_line(line: str, names: NameList, hints: bool = True) -> str | None:
+def find_in_line(line: str, names: NameList) -> str | None:
     """行の中で最初に見つかった禁止語 (伏せ字) を返す。"""
     norm = normalize(line)
-    for term in HINT_TERMS if hints else ():
-        if term in norm:
-            return term
     if names.substrings and CJK_RE.search(norm):
         text = compact(norm)
         for n in names.lengths:
@@ -193,7 +184,7 @@ def find_in_line(line: str, names: NameList, hints: bool = True) -> str | None:
 
 
 class Terms:
-    """所属組織の文脈を示す語。平文の一覧から読む。"""
+    """手元の追加の禁止語。平文の一覧から読む。"""
 
     def __init__(self) -> None:
         self.substrings: list[str] = []
@@ -223,12 +214,10 @@ class Terms:
 
 
 def load_terms() -> Terms | None:
-    # 組織の文脈を書いてよい非公開リポジトリ (フックが手元の org-context-allowed.txt で判定して渡す)。
-    if os.environ.get("NOX_ALLOW_ORG_CONTEXT") == "1":
+    # この検査を外す非公開リポジトリ (フックが手元の private-terms-allowed.txt で判定して渡す)。
+    if os.environ.get("NOX_ALLOW_PRIVATE_TERMS") == "1":
         return None
     terms = Terms()
-    if TERMS_PATH.exists():
-        terms.load(TERMS_PATH)
     if PRIVATE_TERMS_PATH.exists():
         terms.load(PRIVATE_TERMS_PATH)
     return terms
@@ -252,7 +241,7 @@ def load_repo_guard() -> "private_repos.Guard | None":
 
 
 class Checks:
-    """照合するリストの組。公開の禁止リストと手元にだけある非公開リスト、所属組織の文脈語。"""
+    """照合するリストの組。公開の禁止リストと手元にだけある非公開リスト、手元の追加の禁止語。"""
 
     def __init__(self, names: NameList, private: NameList | None, terms: Terms | None = None,
                  repos: "private_repos.Guard | None" = None) -> None:
@@ -267,13 +256,13 @@ def scan_text(label: str, text: str, checks: Checks) -> int:
     for no, line in enumerate(text.splitlines(), 1):
         hit = find_in_line(line, checks.names)
         if hit:
-            print(f"  [EXTERNAL-NAME] {label}:{no}\n    {hit} — 外部資料の名前 / 外部資料への言及", file=sys.stderr)
+            print(f"  [LISTED-NAME] {label}:{no}\n    {hit} — 禁止リストの名前", file=sys.stderr)
             found += 1
             continue
         if checks.private is not None:
-            hit = find_in_line(line, checks.private, hints=False)
+            hit = find_in_line(line, checks.private)
             if hit:
-                print(f"  [PRIVATE-NAME] {label}:{no}\n    {hit} — 手元の非公開リストの名前 (所属先など)", file=sys.stderr)
+                print(f"  [PRIVATE-NAME] {label}:{no}\n    {hit} — 手元の非公開リストの名前", file=sys.stderr)
                 found += 1
                 continue
         if checks.repos is not None:
@@ -285,7 +274,7 @@ def scan_text(label: str, text: str, checks: Checks) -> int:
         if checks.terms is not None:
             hit = checks.terms.find(line)
             if hit:
-                print(f"  [WORKPLACE-CONTEXT] {label}:{no}\n    「{hit}」 — 所属組織の文脈を示す語", file=sys.stderr)
+                print(f"  [PRIVATE-TERM] {label}:{no}\n    「{hit}」 — 手元の追加の禁止語", file=sys.stderr)
                 found += 1
     return found
 
@@ -515,10 +504,8 @@ def main() -> int:
 
     if found:
         print(
-            "\n  外部資料の名前や、手元の非公開リストの名前 (所属先など)、非公開リポジトリの名前は書かないこと。\n"
-            "  所属組織の文脈を示す語 (WORKPLACE-CONTEXT) は、誰の・どこの取り組みかが読み取れない\n"
-            "  一般的な書き方に直す。名前を伏せても、経緯・役割・体制から勤め先は推測できる。\n"
-            "  設計の説明は資料名を出さずに自分の言葉で書く。\n"
+            "\n  禁止リストや手元の非公開リストの名前、非公開リポジトリの名前は書かないこと。\n"
+            "  手元の追加の禁止語 (PRIVATE-TERM) は、その語を使わない一般的な書き方に直す。\n"
             "  コミットメッセージなら書き直してから push する (git commit --amend / rebase)。",
             file=sys.stderr)
         return 1
