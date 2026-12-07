@@ -63,6 +63,10 @@ import sys
 import threading
 import unicodedata
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import private_repos
 
 HERE = pathlib.Path(__file__).resolve().parent
 LIST_PATH = HERE / "external-names.sha256"

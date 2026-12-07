@@ -139,7 +139,10 @@ check hit noxitro/public "_noxitro/solo_"
 # 誤って止めない
 run allow Bash "gh gist create $C --desc 'my notes'"
 run allow Bash "gh gist create $C 2>&1"
-run allow Bash "gh pr create --body-file \"$(native "$T")\\clean.md\""
+# \ 区切りのパスは Windows でだけ成り立つ (Linux では \ もファイル名の一部)
+case ${OSTYPE:-} in msys*|cygwin*|win32*)
+  run allow Bash "gh pr create --body-file \"$(native "$T")\\clean.md\"" ;;
+esac
 # 先頭が区切りの名前
 printf '%s\n' noxitro/secret-repo noxitro/solo Noxitro/My.App noxitro/.github | "$PY" "$ROOT/git-hooks/private_repos.py" import
 check hit noxitro/public "noxitro/.github を見る"
