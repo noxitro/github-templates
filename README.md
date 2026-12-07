@@ -201,15 +201,25 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 - **一覧**: gh で取る (`gh repo list noxitro --visibility private`。ほかの持ち主も見るなら `NOX_PRIVATE_REPO_OWNERS` に足す)。
   手元の `~/.config/nox/private-repos.sha256` にハッシュだけで置き (場所は `NOX_PRIVATE_REPOS`)、1 日たつと取り直す。
   名前はこのリポジトリには、平文でもハッシュでも置かない。gh が無い・ログインしていない環境 (CI、gh の無いクラウドのセッション) では検査しない。
+  gh が前回の半分未満しか返さないとき (別のアカウントや権限の狭いトークンで動いているとき) は、警告して前の一覧を使い続ける。
+  gh を待つのは 1 回の起動で合計 12 秒まで (フックの 30 秒の打ち切りより短くする)。
   手で取り直すときは `python git-hooks/private_repos.py sync --force`。
 - **見るところ**: pre-push (push 先が公開のとき、ファイルとコミットメッセージ) と、Claude Code の `push-guard.sh`
-  (`gh` の `pr` / `issue` の create・edit・comment・review・merge、`release` / `gist` / `label` の create・edit、`repo` の create・edit、
-  `gh api` の書き込み。コマンドの全文と `--body-file` などで渡したファイル。MCP の GitHub ツールのうち書くもの)。
-  宛先が非公開リポジトリなら見ない。宛先は `--repo`、`gh api` の `repos/<owner>/<name>`、MCP の owner と repo、
-  どれも無ければ作業ディレクトリの origin。分からない宛先 (`gh api graphql`、gist など) は公開として扱う。
+  (`gh` の `pr` の create・edit・comment・review・merge・close・reopen、`issue` の create・edit・comment・close・reopen、
+  `release` / `gist` / `label` の create・edit、`repo` の create・edit、`gh api` の書き込み。パスで書いた gh も含む。
+  その呼び出しの引数、コマンドの中のヒアドキュメント、`--body-file` / `--notes-file` / `-F` / `--input` / `@<ファイル>` / gist のファイルで渡した本文。
+  MCP の GitHub ツールのうち書くもの (`create_*` / `update_*` / `add_*` / `*_write` など))。
+  本文のファイルを読めない (変数入りのパスなど) ときは、検査できないので止める。`$(cat file)` で組み立てた本文や、パイプで渡した本文は見ない。
+  宛先が非公開リポジトリなら見ない。宛先は `--repo` / `-R`、`GH_REPO`、`gh api` の `repos/<owner>/<name>`、MCP の owner と repo、
+  どれも無ければ作業ディレクトリ (同じコマンドの中の `cd` を反映する) の origin。
+  コマンドは引用符とヒアドキュメントを解釈してから読むので、本文に書いた `--repo` を宛先と取り違えない。
+  分からない宛先 (`gh api graphql`、gist など) は公開として扱う。
 - **照合**: `<owner>/<name>` の形 (URL の一部を含む) はどの名前でも見る。名前だけ (`foo-bar` など) は、区切り (`-` `_` `.`) を含む名前に限る。
   区切りの無い 1 語の名前は普通の単語と見分けられないので、`<owner>/<name>` の形でしか止まらない。大文字と小文字は区別しない。
+  区切りで分けた部分の並び (`my-foo-bar` の `foo-bar`) も見るが、100 文字 (GitHub の名前の上限) を超える並びは見ない
+  (区切りの多い長い語で時間がかからないように。区切り 3 万個の語でも数秒)。
 - 名前が見つかったら一覧を一度取り直してから判断する (作ったばかりの非公開リポジトリを、公開と誤って止めないため)。
+  公開に変えたばかりのリポジトリは、取り直すまで (最長 1 日) 非公開として扱われ、その宛先への検査が外れる。
 - 誤検出で止まったら、名前を「非公開リポジトリ」のような一般的な言葉に書き換える。
 
 CI の Secret scan が手元より狭いところ: このマシンのユーザー名とホスト名 (CI ではランナーのものになる)、

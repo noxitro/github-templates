@@ -86,6 +86,38 @@ run deny mcp__github__create_pull_request '{"owner":"noxitro","repo":"public","t
 run allow mcp__github__create_pull_request '{"owner":"noxitro","repo":"secret-repo","title":"t","body":"noxitro/solo"}'
 run allow mcp__github__get_pull_request '{"owner":"noxitro","repo":"public","body":"secret-repo"}'
 run deny mcp__github__add_issue_comment '{"owner":"noxitro","repo":"public","issue_number":1,"body":"noxitro/solo"}'
+# 本文に書いた --repo / -R / repos/<owner>/<name> を宛先と取り違えない
+run deny Bash "gh pr create --body 'pass --repo noxitro/secret-repo to the script'"
+run deny Bash "$(printf 'gh pr create --body-file - <<EOF\nuse -R noxitro/solo\nEOF')"
+run deny Bash "gh api graphql -f query='{ x(path: \"repos/noxitro/solo/issues\") }'"
+# 本文のファイル: 読めなければ止める。Git Bash のパス・空白入り・release の -F と --notes-file・gist
+mkdir -p "$T/sp ace"
+printf 'secret-repo\n' > "$T/sp ace/b.md"
+run deny Bash "gh pr create --body-file '$(native "$T")/sp ace/b.md'"
+run deny Bash "gh pr create --body-file $T/body.md"
+run deny Bash "gh pr create --body-file \$TMPDIR/missing.md"
+run deny Bash "gh release create v1 -F $B"
+run deny Bash "gh release create v1 --notes-file=$B"
+run deny Bash "gh gist create $B"
+run allow Bash "$(printf 'cat > n.md <<EOF\nok\nEOF\ngh pr create --body-file n.md')"
+# コメントを書くほかのコマンド・パスで書いた gh
+run deny Bash "gh pr close 3 --comment 'moved to secret-repo'"
+run deny Bash "gh issue close 3 -c 'see noxitro/solo'"
+run deny Bash "/usr/bin/gh pr comment 3 --body secret-repo"
+run deny PowerShell "& 'C:\\Program Files\\GitHub CLI\\gh.exe' pr comment 3 --body 'secret-repo'"
+run deny PowerShell "gh pr create --body \"secret-repo\" --title t"
+# MCP の *_write
+run deny mcp__github__issue_write '{"owner":"noxitro","repo":"public","body":"secret-repo"}'
+run deny mcp__abc123__add_issue_comment '{"owner":"noxitro","repo":"public","body":"secret-repo"}'
+run allow mcp__linear__create_issue '{"title":"secret-repo"}'
+run allow mcp__abc123__browser_click '{"text":"secret-repo"}'
+# 誤って止めない: 宛先の違う読み取りと、非公開の宛先
+run allow Bash "gh pr view 1 --repo noxitro/secret-repo; gh pr create --body ok"
+run allow Bash "GH_REPO=noxitro/secret-repo gh pr create --body 'noxitro/solo'"
+run allow Bash "echo high five"
+# 先頭が区切りの名前
+printf '%s\n' noxitro/secret-repo noxitro/solo Noxitro/My.App noxitro/.github | "$PY" "$ROOT/git-hooks/private_repos.py" import
+check hit noxitro/public "noxitro/.github を見る"
 
 # pre-push (公開の push 先だけ止める)
 P="$T/pp"

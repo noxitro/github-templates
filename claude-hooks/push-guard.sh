@@ -54,14 +54,17 @@ find_py() {
 }
 
 # GitHub に書く文章 (PR・Issue の本文など) に、非公開リポジトリの名前が入っていないか (name-guard.py)。
-# gh と MCP の呼び出しのときだけ Python を起動する。Python が無ければ見ない (push の判定は下で止める)。
+# gh と、書き込みの名前を持つ MCP ツールの呼び出しのときだけ Python を起動する。Python が無ければ見ない
+# (push の判定は下で止める)。name-guard.py は止めるとき 10 を返す。それ以外の失敗 (例外など) も通さない。
 case "$input" in
-  *gh\ *|*gh.exe*|*mcp__*)
+  *gh\ *|*gh.exe*|*mcp__*__create_*|*mcp__*__update_*|*mcp__*__add_*|*mcp__*__merge_*|*mcp__*__edit_*|\
+  *mcp__*__submit_*|*mcp__*__post_*|*mcp__*__reply_*|*mcp__*__comment_*|*mcp__*__request_*|*mcp__*__fork_*|\
+  *mcp__*_write\"*)
     if find_py; then
       r=$(printf '%s' "$input" | "$py" "$(dirname "$0")/name-guard.py" 2>&1)
       case $? in
         0) ;;
-        1) echo "name-guard: $r" >&2; exit 2 ;;
+        10) echo "name-guard: $r" >&2; exit 2 ;;
         *) echo "name-guard: 検査を完了できなかった: $r" >&2; exit 2 ;;
       esac
     fi
