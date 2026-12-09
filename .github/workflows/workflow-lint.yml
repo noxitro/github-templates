@@ -3,9 +3,13 @@
 #
 # actionlint: 式の型・未定義の入力や出力・run: の中のシェル (shellcheck) の誤りを拾う。
 # ruff     : ワークフローから呼ぶ Python スクリプトの構文エラーと未定義名だけを見る (python-paths)。
+# shellcheck: リポジトリに入っているシェルスクリプト (*.sh・*.bash と、拡張子が無く先頭行が sh / bash の
+#            shebang のもの) を見る。既定は警告だけで失敗させない (shellcheck)。
+#            リポジトリに .shellcheckrc があれば shellcheck がそれを読む。
 #
 # actionlint と ruff の版を上げるときは、下の env の版と SHA256 を直す
 # (SHA256 は actionlint のリリースの checksums.txt から写す)。
+# shellcheck は ubuntu-latest に入っているものを使う (版は固定しない)。
 
 name: Workflow lint (共通)
 
@@ -16,6 +20,10 @@ on:
         description: "ruff で検査するパス (空白区切り)。存在しないパスは飛ばす。空なら ruff を走らせない"
         type: string
         default: ".github/scripts"
+      shellcheck:
+        description: "シェルスクリプトの shellcheck。warn (警告だけ) / error (見つかったら失敗) / off (走らせない)"
+        type: string
+        default: "warn"
 
 permissions:
   contents: read
@@ -70,3 +78,57 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/ruff"
           "$RUNNER_TEMP/ruff/bin/pip" install --quiet "ruff==${RUFF_VERSION}"
           "$RUNNER_TEMP/ruff/bin/ruff" check --select E4,E7,E9,F --output-format github "${paths[@]}"
+
+      # 既定 (warn) では見つかっても失敗させない。既存のスクリプトにいきなり CI を落とさせないため。
+      # 直し終えたリポジトリは呼び出し側で shellcheck: error にする。
+      - name: shellcheck
+        if: inputs.shellcheck != 'off'
+        shell: bash
+        env:
+          MODE: ${{ inputs.shellcheck }}
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            warn) level=warning ;;
+            error) level=error ;;
+            *) echo "::error::shellcheck の値は warn / error / off のどれか (いま: $MODE)"; exit 1 ;;
+          esac
+          if ! command -v shellcheck >/dev/null; then
+            echo "::warning::shellcheck が無いので、シェルスクリプトは検査しない"
+            exit 0
+          fi
+          files=()
+          while IFS= read -r -d '' f; do
+            [ -f "$f" ] || continue   # サブモジュールや消したファイル
+            case "${f##*/}" in
+              *.sh|*.bash) files+=("$f") ;;
+              *.*) ;;   # ほかの拡張子は見ない
+              *) head -n 1 -- "$f" 2>/dev/null | grep -qE '^#!.*[/ ](ba|da|k)?sh([[:space:]]|$)' && files+=("$f") ;;
+            esac
+          done < <(git ls-files -z)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "検査するシェルスクリプトが無い"
+            exit 0
+          fi
+          echo "検査対象: ${#files[@]} 件"
+          # -S warning: info と style は出さない。注釈は gcc 形式から GitHub の形に直す
+          # (% は注釈の中で特別な意味を持つので先に %25 にする)。
+          out=$(shellcheck -S warning -f gcc -- "${files[@]}" || true)
+          if [ -z "$out" ]; then
+            echo "指摘なし"
+            exit 0
+          fi
+          printf '%s\n' "$out" | sed -E \
+            -e 's/%/%25/g' \
+            -e "s/^(.+):([0-9]+):([0-9]+): [a-z]+: (.*)$/::${level} file=\1,line=\2,col=\3::\4/"
+          n=$(printf '%s\n' "$out" | grep -c .)
+          {
+            echo "### shellcheck: ${n} 件"
+            echo
+            echo "注釈は最初の 10 件までしか PR に出ない。全件はジョブのログにある。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$MODE" = "error" ]; then
+            echo "::error::shellcheck の指摘が ${n} 件ある"
+            exit 1
+          fi
+          echo "::notice::shellcheck の指摘が ${n} 件ある (shellcheck: warn なので失敗させない)"

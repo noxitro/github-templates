@@ -14,7 +14,7 @@
 | `git-hooks/` | 公開してはいけないものを commit / push の前に止める git フック (全リポジトリ共通) |
 | `.github/workflows/secret-scan.yml` | push の後に同じ種類の検査を CI で行う共通ワークフロー (各リポジトリから呼ぶ)。公開を防ぐものではなく、フックをすり抜けたものに気付くための予備で、範囲も手元より狭い (下の「push の前に止める」) |
 | `.github/workflows/file-format.yml` | BOM と改行コードの事故 (一括変換・混在・BOM の付け外し) を拾う共通ワークフロー |
-| `.github/workflows/workflow-lint.yml` | ワークフローの静的検査 (actionlint) と Python スクリプトの ruff の共通ワークフロー |
+| `.github/workflows/workflow-lint.yml` | ワークフローの静的検査 (actionlint) と、Python スクリプトの ruff・シェルスクリプトの shellcheck の共通ワークフロー |
 | `.github/workflows/dependency-review.yml` | PR で増える依存の脆弱性とライセンスを検査する共通ワークフロー |
 | `.github/workflows/claude-agent.yml` | PR のコメント (`/claude ...`) で Claude にレビューや質問をさせる共通ワークフロー |
 | `.github/workflows/self-check.yml` | このリポジトリ自身の検査 (共通ワークフローを変更した版のまま動かす) |
@@ -457,6 +457,20 @@ python3 $T/scripts/file-format/strip-bom.py <パス>...                     # �
 `.github/workflows/workflow-lint.yml` が actionlint (式の型・未定義の入力・`run:` の shellcheck) と、
 `python-paths` で指定したパスの ruff (構文エラーと未定義名だけ) を走らせる。
 版を上げるときは、ファイル先頭の `env` の版と SHA256 だけを直す (SHA256 は actionlint のリリースの checksums.txt から写す)。
+
+リポジトリに入っているシェルスクリプト (`*.sh`・`*.bash` と、拡張子が無く先頭行が sh / bash の shebang のもの) には
+shellcheck も走らせる (warning 以上だけ。info と style は出さない)。呼び出し側の `shellcheck` で動きを選ぶ。
+
+| `shellcheck` | 動き |
+|---|---|
+| `warn` (既定) | 指摘を PR の注釈とジョブの概要に出すが、失敗させない。既存のスクリプトでいきなり CI を落とさないため |
+| `error` | 指摘があれば失敗させる。指摘を直し終えたリポジトリで使う |
+| `off` | 走らせない |
+
+- 特定の指摘を外すときは、その行に `# shellcheck disable=SC2086` と理由を書くか、リポジトリに `.shellcheckrc` を置く。
+- shellcheck は ubuntu-latest に入っているものを使い、版は固定しない (警告だけの既定では、版が上がって指摘が増えても CI は落ちない)。
+- 雛形は `.github/**` に加えて `**.sh`・`**.bash` の変更でも走る。拡張子の無いスクリプトだけを変えたときは走らないので、
+  そのときは Actions の画面から手動で走らせる (`workflow_dispatch`)。
 
 ## 依存の検査 (Dependabot / Dependency review)
 
