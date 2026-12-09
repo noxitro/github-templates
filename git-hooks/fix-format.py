@@ -6,8 +6,9 @@ pre-commit から呼ぶ。コミットは止めない (直せないものは知�
 直すもの:
   - 改行の混在: 1 本のファイルに CRLF と LF が混ざったもの。HEAD の形式に揃える
     (HEAD に無い新しいファイルは多い方に揃える)。混在は意図して作ることが無いので黙って直す。
-  - BOM: リポジトリに .github/scripts/bom_policy.py があればその決まりに合わせる。
-    無ければ、HEAD で BOM の無かったファイルに付いた BOM だけを外す。
+  - BOM: リポジトリに .github/scripts/bom_policy.py があればその決まり、無ければ CI と同じ
+    既定 (scripts/file-format/bom_policy.py) に合わせる。どちらも読めなければ、
+    HEAD で BOM の無かったファイルに付いた BOM だけを外す。
 
 直さないもの:
   - ファイル全体の CRLF <-> LF の変換。意図した変換と区別できないので、知らせるだけにする。
@@ -60,9 +61,21 @@ def convert(data, eol):
     return data.replace(b"\n", b"\r\n") if eol == "crlf" else data
 
 
+# リポジトリに決まりが無いときに使う既定。CI (file-format.yml) が使うものと同じファイル。
+DEFAULT_BOM_POLICY = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), os.pardir, "scripts", "file-format", "bom_policy.py")
+
+
 def load_bom_policy(top):
-    """リポジトリの bom_policy.policy を返す。無い・読めないなら None。"""
+    """BOM の決まり (policy 関数) を返す。読めないなら None。
+
+    リポジトリの .github/scripts/bom_policy.py があればそれ、無ければ CI と同じ既定
+    (scripts/file-format/bom_policy.py) を使う。既定を見ないと、CI が BOM を求める
+    *.ps1 から、HEAD に BOM が無いという理由で BOM を外してしまい、CI で必ず落ちる。
+    """
     path = os.path.join(top, ".github", "scripts", "bom_policy.py")
+    if not os.path.isfile(path):
+        path = os.path.normpath(DEFAULT_BOM_POLICY)
     if not os.path.isfile(path):
         return None
     try:
