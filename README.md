@@ -260,8 +260,8 @@ pre-push は、Python または gitleaks が無いと push を止める。ファ
 
 - 改行の混在 (1 本のファイルに CRLF と LF が混ざったもの): HEAD の形式に揃える。
   HEAD に無い新しいファイルは、多い方に揃える。
-- BOM: リポジトリに `.github/scripts/bom_policy.py` があればその決まりに合わせる。
-  無ければ、HEAD で BOM の無かったファイルに付いた BOM だけを外す。
+- BOM: リポジトリに `.github/scripts/bom_policy.py` があればその決まり、無ければ CI と同じ既定
+  (`scripts/file-format/bom_policy.py`。`*.ps1` などは BOM 必須、ほかは BOM なし) に合わせる。
 
 ファイル全体の CRLF <-> LF の変換は、意図した変換と区別できないので直さずに知らせるだけ。
 `.gitattributes` で git が改行を正規化するファイル (`text` / `text=auto`) とバイナリは触らない。
