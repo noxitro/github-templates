@@ -46,7 +46,9 @@ SETS: dict[str, list[str]] = {
     "workflow-lint": [".github/workflows/workflow-lint.yml"],
     "dependency-review": [".github/workflows/dependency-review.yml"],
     "claude": [".github/workflows/claude.yml"],
+    "codeql-gradle": ["gradle/codeql-build-cache.settings.gradle.kts"],
 }
+CODEQL_GRADLE = SETS["codeql-gradle"][0]
 # 雛形から外したファイル (残っていれば古い雛形のまま)。apply-templates.sh の obsolete_of と同じ。
 OBSOLETE = {"session-start": [".claude/hooks/push-guard.py"]}
 
@@ -155,6 +157,22 @@ def set_state(files: dict[str, str], obsolete: dict[str, str]) -> str:
     return "old"
 
 
+def codeql_gradle_state(full: str, ref: str, private: bool, versions: dict[str, tuple[str, set[str]]]) -> str:
+    """codeql-gradle の組の状態。apply-templates.sh と同じ条件で対象を決め、settings.gradle.kts から読む行まで見る。"""
+    if private:
+        return "na"  # 非公開リポジトリでは CodeQL が動かない
+    settings = fetch(full, ref, "settings.gradle.kts")
+    props = (fetch(full, ref, "gradle.properties") or b"").replace(b"\r", b"")
+    if settings is None or not re.search(rb"^[ \t]*org\.gradle\.caching[ \t]*=[ \t]*true[ \t]*$", props, re.M):
+        return "na"  # Kotlin DSL の Gradle でない、またはローカルのビルドキャッシュを使っていない
+    state = file_state(fetch(full, ref, CODEQL_GRADLE), versions[CODEQL_GRADLE])
+    if state == "missing":
+        return "custom" if b"CODEQL_" in settings else "missing"  # 同じ設定を settings.gradle.kts に直接書いている
+    if CODEQL_GRADLE.encode() not in settings:
+        return "missing"  # ファイルはあるが読んでいない (apply-templates.sh が読む行を足す)
+    return state
+
+
 def inspect(repo: dict, owner: str, versions: dict[str, tuple[str, set[str]]], ruleset_name: str) -> dict:
     full = f"{owner}/{repo['name']}"
     ref = (repo.get("defaultBranchRef") or {}).get("name") or "main"
@@ -171,6 +189,13 @@ def inspect(repo: dict, owner: str, versions: dict[str, tuple[str, set[str]]], r
             gitignore, gitignore_ok = None, False
             errors.append(f".gitignore: {e}")
         for name, files in SETS.items():
+            if name == "codeql-gradle":
+                try:
+                    row["sets"][name] = codeql_gradle_state(full, ref, private, versions)
+                except RuntimeError as e:
+                    row["sets"][name] = "error"
+                    errors.append(f"{name}: {e}")
+                continue
             if name == "dependency-review" and private:
                 row["sets"][name] = "na"  # 依存関係グラフが要るので、非公開リポジトリでは動かない
                 continue
@@ -242,6 +267,10 @@ COLUMN_HELP = [
     ("claude",
      "PR のコメントを /claude で始めたときだけ、Claude がレビューや質問への回答をする (任意)",
      "PR の上で Claude を呼べないだけで、困ることは無い"),
+    ("codeql-gradle",
+     ("CodeQL のビルドでは、Gradle のローカルのビルドキャッシュを使わない (settings.gradle.kts から読む)。"
+      "ビルドキャッシュを使う Kotlin DSL の Gradle の、公開リポジトリだけ (ほかは — 対象外)"),
+     "コンパイルの結果がキャッシュから復元され、CodeQL が Kotlin・Java のコードを解析しないまま成功する"),
     ("ruleset",
      ("既定ブランチを守るルールセット (削除と force-push の禁止、PR を通した変更だけ)。"
       "非公開リポジトリは GitHub Free では使えない (— 対象外)"),
