@@ -9,7 +9,7 @@
 #   REPOS      対象のリポジトリ名。カンマか空白で区切って複数可。
 #              all なら持ち主の全リポジトリ (フォーク・アーカイブ済み・このリポジトリ自身を除く)
 #   SETS       入れる雛形の組。カンマ区切りで
-#              secret-scan / file-format / workflow-lint / dependency-review / claude / session-start
+#              secret-scan / file-format / workflow-lint / dependency-review / claude / session-start / codeql-gradle
 #   OVERWRITE  true なら、雛形と中身の違う既存ファイルも上書きする。
 #              .claude/settings.json はほかの設定も入るファイルなので、true でも上書きしない
 #              (以前の雛形そのままのときだけ、この指定に関わらず新しい雛形に置き換える)
@@ -62,6 +62,7 @@ files_of() {
     workflow-lint) echo ".github/workflows/workflow-lint.yml" ;;
     dependency-review) echo ".github/workflows/dependency-review.yml" ;;
     claude) echo ".github/workflows/claude.yml" ;;
+    codeql-gradle) echo "gradle/codeql-build-cache.settings.gradle.kts" ;;
     session-start) echo ".claude/settings.json .claude/hooks/session-start.sh .claude/hooks/push-guard.sh" ;;
     *) return 1 ;;
   esac
@@ -80,9 +81,37 @@ todo_of() {
       echo "- Dependency review: 依存関係グラフ (Settings → Code security) が有効か確かめる" ;;
     claude)
       echo "- Claude: Settings → Secrets and variables → Actions に \`CLAUDE_CODE_OAUTH_TOKEN\` を登録する (\`claude setup-token\` で得る)。Claude は push しない (Contents は Read)。issue_comment で起動するので、既定ブランチに入ってから効く" ;;
+    codeql-gradle)
+      echo "- CodeQL (Gradle): CodeQL が動いているか (Settings → Code security → Code scanning) を確かめる。マージした後の CodeQL の実行で、コンパイルのタスクが FROM-CACHE でなく実行されていれば効いている" ;;
     session-start)
       echo "- session-start: 入れるのは入口だけで、本体は github-templates の \`claude-hooks/\` (共通のフックの隣) にある。SessionStart は、Claude Code on the web では github-templates を取ってきてフックと gitleaks を入れ、手元では入れてある github-templates を更新する。PreToolUse の push-guard は手元でも web でも動き、共通のフックが入っていない端末からの push を止める。手元のフックは github-templates の README の手順で入れる (Claude Code v2.1.295 以降が要る)" ;;
   esac
+}
+
+# settings.gradle.kts ($1) に apply(from = "$2") を足す。最初の rootProject.name の行の前 (無ければ末尾) に置く。
+# 改行コードはファイルに合わせる。
+add_apply_line() {
+  local tmp crlf=0
+  tmp=$(mktemp)
+  # Git for Windows の awk と grep は読むときに CR を落とすので、CRLF かどうかは tr で数えて決める
+  if [ "$(tr -cd '\r' <"$1" | wc -c)" -gt 0 ]; then crlf=1; fi
+  awk -v path="$2" -v crlf="$crlf" '
+    BEGIN { cr = crlf ? "\r" : "" }
+    { sub(/\r$/, ""); lines[NR] = $0 }
+    END {
+      line = "apply(from = \"" path "\")"
+      done = 0
+      for (i = 1; i <= NR; i++) {
+        if (!done && lines[i] ~ /^[ \t]*rootProject\.name/) { print line cr; print "" cr; done = 1 }
+        print lines[i] cr
+      }
+      if (!done) {
+        if (NR && lines[NR] != "") print "" cr
+        print line cr
+      }
+    }' "$1" >"$tmp"
+  cat "$tmp" >"$1"
+  rm -f "$tmp"
 }
 
 # ---- 1 リポジトリ分 (別プロセスで動かし、set -e を確実に効かせる) ----
@@ -109,7 +138,7 @@ if [ "${1:-}" = "--one" ]; then
   fi
   dir="$work/repo"
 
-  added=() updated=() removed=() skipped=() sets_done=()
+  added=() updated=() removed=() edited=() skipped=() sets_done=()
   IFS=',' read -r -a sets <<<"$SETS"
   for set in "${sets[@]}"; do
     set=$(echo "$set" | tr -d '[:space:]')
@@ -119,6 +148,28 @@ if [ "${1:-}" = "--one" ]; then
     if [ "$set" = dependency-review ] && [ "$private" = "true" ]; then
       skipped+=("\`$files\`: 非公開リポジトリでは動かないので入れない")
       continue
+    fi
+    # CodeQL のビルドでローカルのビルドキャッシュを使わない設定。settings.gradle.kts から読むので、
+    # それが無いリポジトリ (Gradle を使わない・Groovy の settings.gradle) には入れない。
+    if [ "$set" = codeql-gradle ]; then
+      if [ ! -f "$dir/settings.gradle.kts" ]; then
+        [ ! -f "$dir/settings.gradle" ] ||
+          skipped+=("\`$files\`: Groovy の settings.gradle には入れない。同じ設定を settings.gradle に手で書く")
+        continue
+      fi
+      if [ "$private" = "true" ]; then
+        skipped+=("\`$files\`: 非公開リポジトリでは CodeQL が動かないので入れない")
+        continue
+      fi
+      if ! tr -d '\r' <"$dir/gradle.properties" 2>/dev/null |
+        grep -Eq '^[[:space:]]*org\.gradle\.caching[[:space:]]*=[[:space:]]*true[[:space:]]*$'; then
+        skipped+=("\`$files\`: ローカルのビルドキャッシュを使っていない (gradle.properties の org.gradle.caching) ので要らない")
+        continue
+      fi
+      if ! grep -qF "$files" "$dir/settings.gradle.kts" && grep -q 'CODEQL_' "$dir/settings.gradle.kts"; then
+        skipped+=("\`$files\`: settings.gradle.kts に同じ設定が直接書いてあるので入れない")
+        continue
+      fi
     fi
     # 1 周目: ファイルごとに、入れる (add / update)・そのまま (same)・入れない (理由) を決める
     plan=() set_skips=() entry_skipped=false
@@ -174,6 +225,12 @@ if [ "${1:-}" = "--one" ]; then
       cp "$src/$f" "$dir/$f"
       touched=true
     done
+    # 写したファイルは、settings.gradle.kts から読まないと効かない。読む行が無ければ足す。
+    if [ "$set" = codeql-gradle ] && [ -f "$dir/$files" ] && ! grep -qF "$files" "$dir/settings.gradle.kts"; then
+      add_apply_line "$dir/settings.gradle.kts" "$files"
+      edited+=("settings.gradle.kts")
+      touched=true
+    fi
     for f in $(obsolete_of "$set"); do
       git -C "$dir" ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || continue
       # 消すのは、それを呼んでいた古いファイルが新しい雛形に置き換わったとき (上で揃えたので、ここでは常に成り立つはず)
@@ -192,18 +249,18 @@ if [ "${1:-}" = "--one" ]; then
   done
 
   for s in "${skipped[@]+"${skipped[@]}"}"; do echo "⚠️  $repo: $s"; done
-  if [ ${#added[@]} -eq 0 ] && [ ${#updated[@]} -eq 0 ] && [ ${#removed[@]} -eq 0 ]; then
+  if [ ${#added[@]} -eq 0 ] && [ ${#updated[@]} -eq 0 ] && [ ${#removed[@]} -eq 0 ] && [ ${#edited[@]} -eq 0 ]; then
     echo "✅ $repo: 変更なし"
     exit 0
   fi
 
   cd "$dir"
-  git add -- "${added[@]+"${added[@]}"}" "${updated[@]+"${updated[@]}"}"
+  git add -- "${added[@]+"${added[@]}"}" "${updated[@]+"${updated[@]}"}" "${edited[@]+"${edited[@]}"}"
   for f in "${added[@]+"${added[@]}"}" "${updated[@]+"${updated[@]}"}"; do
     case "$f" in *.sh) git update-index --chmod=+x "$f" ;; esac
   done
 
-  list=$(printf '%s\n' "${added[@]+"${added[@]}"}" "${updated[@]+"${updated[@]}"}" "${removed[@]+"${removed[@]}"}" | sed '/^$/d' | sed 's/^/`/; s/$/`/' | paste -sd ' ' -)
+  list=$(printf '%s\n' "${added[@]+"${added[@]}"}" "${updated[@]+"${updated[@]}"}" "${removed[@]+"${removed[@]}"}" "${edited[@]+"${edited[@]}"}" | sed '/^$/d' | sed 's/^/`/; s/$/`/' | paste -sd ' ' -)
   body="$work/body.md"
   {
     echo "[github-templates](https://github.com/$OWNER/$self) の雛形 (\`templates/\`) を入れる。"
@@ -211,6 +268,7 @@ if [ "${1:-}" = "--one" ]; then
     for f in "${added[@]+"${added[@]}"}"; do echo "- 追加: \`$f\`"; done
     for f in "${updated[@]+"${updated[@]}"}"; do echo "- 雛形の版に置き換え: \`$f\`"; done
     for f in "${removed[@]+"${removed[@]}"}"; do echo "- 削除 (雛形から外した): \`$f\`"; done
+    for f in "${edited[@]+"${edited[@]}"}"; do echo "- 1 行足す: \`$f\` (上で入れた \`gradle/\` のファイルを \`apply(from = ...)\` で読む)"; done
     if [ ${#skipped[@]} -gt 0 ]; then
       echo
       echo "### 入れなかったもの"
