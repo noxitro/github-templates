@@ -203,7 +203,6 @@ if [ "${1:-}" = "--one" ]; then
     case "$f" in *.sh) git update-index --chmod=+x "$f" ;; esac
   done
 
-  list=$(printf '%s\n' "${added[@]+"${added[@]}"}" "${updated[@]+"${updated[@]}"}" "${removed[@]+"${removed[@]}"}" | sed '/^$/d' | sed 's/^/`/; s/$/`/' | paste -sd ' ' -)
   body="$work/body.md"
   {
     echo "[github-templates](https://github.com/$OWNER/$self) の雛形 (\`templates/\`) を入れる。"
@@ -228,7 +227,12 @@ if [ "${1:-}" = "--one" ]; then
   } >"$body"
 
   if [ "${DRY_RUN:-0}" = "1" ]; then
-    echo "🔍 $repo: (DRY_RUN) PR を作る予定: $list"
+    # 差分を見られないので、ファイルごとに何をするかをここで出す (PR の本文には書かない)
+    echo "🔍 $repo: (DRY_RUN) PR を作る予定"
+    for f in "${added[@]+"${added[@]}"}"; do echo "    追加: $f"; done
+    for f in "${updated[@]+"${updated[@]}"}"; do echo "    雛形の版に置き換え: $f"; done
+    for f in "${removed[@]+"${removed[@]}"}"; do echo "    削除 (雛形から外した): $f"; done
+    echo "  PR の本文:"
     sed 's/^/    /' "$body"
     exit 0
   fi
