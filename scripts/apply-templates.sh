@@ -72,7 +72,7 @@ files_of() {
 todo_of() {
   case "$1" in
     secret-scan)
-      echo "- Secret scan: 必須チェックにするなら、ルールセットの必須チェックに \`scan / Scan\` を足す (github-templates の「ルールセットを適用」で \`required_check\` に指定する)。一度 CI が走ってから足すこと" ;;
+      echo "- 必須チェックにするなら、ルールセットの必須チェックに \`scan / Scan\` を足す (github-templates の「ルールセットを適用」で \`required_check\` に指定する)。一度 CI が走ってから足すこと" ;;
     file-format)
       echo "- File format: BOM 付きや UTF-8 以外のファイルが既にあるなら、決まりを \`.github/scripts/bom_policy.py\` に書く (雛形は github-templates の \`templates/.github/scripts/\`)" ;;
     workflow-lint)
@@ -84,7 +84,7 @@ todo_of() {
     codeql-gradle)
       echo "- CodeQL (Gradle): CodeQL が動いているか (Settings → Code security → Code scanning) を確かめる。マージした後の CodeQL の実行で、コンパイルのタスクが FROM-CACHE でなく実行されていれば効いている" ;;
     session-start)
-      echo "- session-start: 入れるのは入口だけで、本体は github-templates の \`claude-hooks/\` (共通のフックの隣) にある。SessionStart は、Claude Code on the web では github-templates を取ってきてフックと gitleaks を入れ、手元では入れてある github-templates を更新する。PreToolUse の push-guard は手元でも web でも動き、共通のフックが入っていない端末からの push を止める。手元のフックは github-templates の README の手順で入れる (Claude Code v2.1.295 以降が要る)" ;;
+      echo "- session-start: 入れるのは入口だけで、本体は github-templates の \`claude-hooks/\` (共通のフックの隣) にある。SessionStart は、Claude Code on the web では github-templates を取ってきてフックを入れ、手元では入れてある github-templates を更新する。PreToolUse の push-guard は手元でも web でも動き、共通のフックが入っていない端末からの push を止める。手元のフックは github-templates の README の手順で入れる (Claude Code v2.1.295 以降が要る)" ;;
   esac
 }
 
@@ -260,15 +260,9 @@ if [ "${1:-}" = "--one" ]; then
     case "$f" in *.sh) git update-index --chmod=+x "$f" ;; esac
   done
 
-  list=$(printf '%s\n' "${added[@]+"${added[@]}"}" "${updated[@]+"${updated[@]}"}" "${removed[@]+"${removed[@]}"}" "${edited[@]+"${edited[@]}"}" | sed '/^$/d' | sed 's/^/`/; s/$/`/' | paste -sd ' ' -)
   body="$work/body.md"
   {
     echo "[github-templates](https://github.com/$OWNER/$self) の雛形 (\`templates/\`) を入れる。"
-    echo
-    for f in "${added[@]+"${added[@]}"}"; do echo "- 追加: \`$f\`"; done
-    for f in "${updated[@]+"${updated[@]}"}"; do echo "- 雛形の版に置き換え: \`$f\`"; done
-    for f in "${removed[@]+"${removed[@]}"}"; do echo "- 削除 (雛形から外した): \`$f\`"; done
-    for f in "${edited[@]+"${edited[@]}"}"; do echo "- 1 行足す: \`$f\` (上で入れた \`gradle/\` のファイルを \`apply(from = ...)\` で読む)"; done
     if [ ${#skipped[@]} -gt 0 ]; then
       echo
       echo "### 入れなかったもの"
@@ -290,12 +284,18 @@ if [ "${1:-}" = "--one" ]; then
   } >"$body"
 
   if [ "${DRY_RUN:-0}" = "1" ]; then
-    echo "🔍 $repo: (DRY_RUN) PR を作る予定: $list"
+    # 差分を見られないので、ファイルごとに何をするかをここで出す (PR の本文には書かない)
+    echo "🔍 $repo: (DRY_RUN) PR を作る予定"
+    for f in "${added[@]+"${added[@]}"}"; do echo "    追加: $f"; done
+    for f in "${updated[@]+"${updated[@]}"}"; do echo "    雛形の版に置き換え: $f"; done
+    for f in "${removed[@]+"${removed[@]}"}"; do echo "    削除 (雛形から外した): $f"; done
+    for f in "${edited[@]+"${edited[@]}"}"; do echo "    1 行足す: $f (gradle/ のファイルを apply(from = ...) で読む)"; done
+    echo "  PR の本文:"
     sed 's/^/    /' "$body"
     exit 0
   fi
 
-  git -c user.name="$GIT_NAME" -c user.email="$GIT_EMAIL" commit -q -m "github-templates の雛形を入れる" -m "$list"
+  git -c user.name="$GIT_NAME" -c user.email="$GIT_EMAIL" commit -q -m "github-templates の雛形を入れる"
   git_gh push -q -f origin "HEAD:refs/heads/$branch"
 
   pr=$(gh pr list -R "$OWNER/$repo" --head "$branch" --state open --json url --jq '.[0].url // ""')
