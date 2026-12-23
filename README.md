@@ -371,11 +371,12 @@ CodeQL は言語ごとに設定が違うので共通にしていない。**Setti
 Set up → Default** で足りる。ビルド手順を変えたい (C++ / C# / Kotlin など) ときだけ
 `github/codeql-action` の `init` / `analyze` を使うワークフローを各リポジトリに置く。
 
-Gradle でローカルのビルドキャッシュを使う (`gradle.properties` に `org.gradle.caching=true`) Kotlin・Java のリポジトリは、
+Gradle のビルドキャッシュを使う (`gradle.properties` に `org.gradle.caching=true`) Kotlin のリポジトリは、
 下の「雛形を配る」の `codeql-gradle` も入れる。CodeQL の既定の設定は Gradle のキャッシュを前の回から復元するので、
-コンパイルの結果がビルドキャッシュから戻ると、CodeQL は解析するコードが無いまま成功してしまう。
-`codeql-gradle` は、環境変数 `CODEQL_*` があるビルドでだけローカルのビルドキャッシュを使わないようにする
+コンパイルの結果がビルドキャッシュから戻ると、CodeQL は解析するコードが無くて失敗するか、Kotlin を解析しないまま成功する。
+`codeql-gradle` は、環境変数 `CODEQL_*` があるビルドでだけビルドキャッシュを使わないようにする
 (普段のビルドと CI のキャッシュはそのまま効く)。
+Java だけのリポジトリは、CodeQL がビルドせずに解析する設定 (`build-mode: none`。既定の設定を新しく有効にするとこうなる) なら要らない。
 
 ### 雛形を配る (`scripts/apply-templates.sh`)
 

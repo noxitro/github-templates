@@ -88,28 +88,58 @@ todo_of() {
   esac
 }
 
+# Kotlin のスクリプト ($1) を、コメントの中身と CR を除いて出す (行の数は変えない)。
+# 文字列の中の // と /* はコメントとみなさない。コメントの区切り (//・*/) は残す
+# (*/ の後ろから始まるコードを、行の先頭から始まるコードと間違えないように)。
+# template-status.py の kts_code と同じ動きにする (tests/codeql-gradle.sh で両方を見る)。
+kts_code() {
+  tr -d '\r' <"$1" | LC_ALL=C awk '
+    BEGIN { q3 = "\"\"\"" }
+    {
+      out = ""; str = 0
+      for (i = 1; i <= length($0); i += n) {
+        c = substr($0, i, 1); c2 = substr($0, i, 2); c3 = substr($0, i, 3); n = 1
+        if (depth) { # ブロックコメントの中 (Kotlin では入れ子にできる)
+          if (c2 == "/*") { depth++; n = 2 }
+          else if (c2 == "*/") { depth--; n = 2; if (!depth) out = out c2 }
+          continue
+        }
+        if (raw) { # """ の中。閉じる直前の " は中身
+          if (c3 == q3 && substr($0, i + 3, 1) != "\"") { raw = 0; n = 3 }
+        } else if (str) {
+          if (c == "\\") n = 2
+          else if (c == "\"") str = 0
+        } else if (c3 == q3) { raw = 1; n = 3 }
+        else if (c == "\"") str = 1
+        else if (c2 == "//") { out = out c2; break }
+        else if (c2 == "/*") { depth = 1; n = 2; continue }
+        out = out substr($0, i, n)
+      }
+      print out
+    }'
+}
+
 # settings.gradle.kts ($1) に apply(from = "$2") を足す。最初の rootProject.name の行の前 (無ければ末尾) に置く。
-# 改行コードはファイルに合わせる。
+# 元の行は 1 バイトも変えない。足す行の改行は、ファイルの中で多い方に合わせる (File format の検査と同じく、同数なら CRLF)。
 add_apply_line() {
-  local tmp crlf=0
+  local tmp at cr nl eol='\n'
   tmp=$(mktemp)
-  # Git for Windows の awk と grep は読むときに CR を落とすので、CRLF かどうかは tr で数えて決める
-  if [ "$(tr -cd '\r' <"$1" | wc -c)" -gt 0 ]; then crlf=1; fi
-  awk -v path="$2" -v crlf="$crlf" '
-    BEGIN { cr = crlf ? "\r" : "" }
-    { sub(/\r$/, ""); lines[NR] = $0 }
-    END {
-      line = "apply(from = \"" path "\")"
-      done = 0
-      for (i = 1; i <= NR; i++) {
-        if (!done && lines[i] ~ /^[ \t]*rootProject\.name/) { print line cr; print "" cr; done = 1 }
-        print lines[i] cr
-      }
-      if (!done) {
-        if (NR && lines[NR] != "") print "" cr
-        print line cr
-      }
-    }' "$1" >"$tmp"
+  at=$(kts_code "$1" | awk '!at && /^[ \t]*rootProject\.name/ { at = NR } END { print at + 0 }')
+  cr=$(tr -cd '\r' <"$1" | wc -c)
+  nl=$(tr -cd '\n' <"$1" | wc -c)
+  if [ "$cr" -gt 0 ] && [ $((cr * 2)) -ge "$nl" ]; then eol='\r\n'; fi
+  {
+    if [ "$at" -gt 0 ]; then
+      head -n $((at - 1)) "$1"
+      printf 'apply(from = "%s")%b%b' "$2" "$eol" "$eol"
+      tail -n +"$at" "$1"
+    else
+      cat "$1"
+      [ -z "$(tail -c 1 "$1")" ] || printf '%b' "$eol"              # 最後の行に改行が無ければ足す
+      [ -z "$(tail -n 1 "$1" | tr -d '\r')" ] || printf '%b' "$eol" # 1 行空ける
+      printf 'apply(from = "%s")%b' "$2" "$eol"
+    fi
+  } >"$tmp"
   cat "$tmp" >"$1"
   rm -f "$tmp"
 }
@@ -149,7 +179,7 @@ if [ "${1:-}" = "--one" ]; then
       skipped+=("\`$files\`: 非公開リポジトリでは動かないので入れない")
       continue
     fi
-    # CodeQL のビルドでローカルのビルドキャッシュを使わない設定。settings.gradle.kts から読むので、
+    # CodeQL のビルドでビルドキャッシュを使わない設定。settings.gradle.kts から読むので、
     # それが無いリポジトリ (Gradle を使わない・Groovy の settings.gradle) には入れない。
     if [ "$set" = codeql-gradle ]; then
       if [ ! -f "$dir/settings.gradle.kts" ]; then
@@ -161,12 +191,15 @@ if [ "${1:-}" = "--one" ]; then
         skipped+=("\`$files\`: 非公開リポジトリでは CodeQL が動かないので入れない")
         continue
       fi
-      if ! tr -d '\r' <"$dir/gradle.properties" 2>/dev/null |
+      # 2>/dev/null を先に書く (gradle.properties が無いときの bash のエラーも消すため)
+      if ! tr -d '\r' 2>/dev/null <"$dir/gradle.properties" |
         grep -Eq '^[[:space:]]*org\.gradle\.caching[[:space:]]*=[[:space:]]*true[[:space:]]*$'; then
-        skipped+=("\`$files\`: ローカルのビルドキャッシュを使っていない (gradle.properties の org.gradle.caching) ので要らない")
+        skipped+=("\`$files\`: ビルドキャッシュを使っていない (gradle.properties の org.gradle.caching) ので要らない")
         continue
       fi
-      if ! grep -qF "$files" "$dir/settings.gradle.kts" && grep -q 'CODEQL_' "$dir/settings.gradle.kts"; then
+      # コメントの中に書いてあるだけなら、読んでいる・直接書いているとはみなさない
+      code=$(kts_code "$dir/settings.gradle.kts")
+      if [[ $code != *"$files"* && $code == *CODEQL_* ]]; then
         skipped+=("\`$files\`: settings.gradle.kts に同じ設定が直接書いてあるので入れない")
         continue
       fi
@@ -226,7 +259,7 @@ if [ "${1:-}" = "--one" ]; then
       touched=true
     done
     # 写したファイルは、settings.gradle.kts から読まないと効かない。読む行が無ければ足す。
-    if [ "$set" = codeql-gradle ] && [ -f "$dir/$files" ] && ! grep -qF "$files" "$dir/settings.gradle.kts"; then
+    if [ "$set" = codeql-gradle ] && [ -f "$dir/$files" ] && [[ $code != *"$files"* ]]; then
       add_apply_line "$dir/settings.gradle.kts" "$files"
       edited+=("settings.gradle.kts")
       touched=true
