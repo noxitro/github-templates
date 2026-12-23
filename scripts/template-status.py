@@ -33,6 +33,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SELF = "github-templates"
@@ -46,7 +47,9 @@ SETS: dict[str, list[str]] = {
     "workflow-lint": [".github/workflows/workflow-lint.yml"],
     "dependency-review": [".github/workflows/dependency-review.yml"],
     "claude": [".github/workflows/claude.yml"],
+    "codeql-gradle": ["gradle/codeql-build-cache.settings.gradle.kts"],
 }
+CODEQL_GRADLE = SETS["codeql-gradle"][0]
 # 雛形から外したファイル (残っていれば古い雛形のまま)。apply-templates.sh の obsolete_of と同じ。
 OBSOLETE = {"session-start": [".claude/hooks/push-guard.py"]}
 
@@ -98,12 +101,15 @@ def template_versions(path: str) -> tuple[str | None, set[str]]:
 
 def fetch(repo: str, ref: str, path: str) -> bytes | None:
     """ファイルの中身。無ければ None。"""
-    p = run(["gh", "api", f"repos/{repo}/contents/{path}?ref={ref}", "--jq", ".content"])
+    p = run(["gh", "api", f"repos/{repo}/contents/{path}?ref={ref}", "--jq", ".size, .content"])
     if p.returncode != 0:
         if "HTTP 404" in p.stderr or "Not Found" in p.stderr:
             return None
         raise RuntimeError(first_line(p.stderr))
-    text = p.stdout.strip().replace("\\n", "")
+    size, _, text = p.stdout.partition("\n")
+    text = text.strip().replace("\\n", "")
+    if size == "0":
+        return b""
     if not text:
         # 1MB を超えるファイルは contents API が中身を返さない (雛形の大きさでは起きない)
         raise RuntimeError(f"{path}: 中身を取れない (1MB 超か、ファイルでない)")
@@ -155,6 +161,66 @@ def set_state(files: dict[str, str], obsolete: dict[str, str]) -> str:
     return "old"
 
 
+def kts_code(text: str) -> str:
+    """Kotlin のスクリプトから、コメントの中身を除く。apply-templates.sh の kts_code と同じ動きにする。
+
+    文字列の中の // と /* はコメントとみなさない。コメントの区切り (//・*/) は残す。
+    """
+    out: list[str] = []
+    depth, quote, i = 0, "", 0  # ブロックコメントの深さ (Kotlin では入れ子にできる)、文字列の中ならその引用符
+    while i < len(text):
+        c, c2, c3, n = text[i], text[i:i + 2], text[i:i + 3], 1
+        if depth:
+            if c2 == "/*":
+                depth, n = depth + 1, 2
+            elif c2 == "*/":
+                depth, n = depth - 1, 2
+            if c == "\n" or not depth:
+                out.append(text[i:i + n])
+            i += n
+            continue
+        if quote == '"""':
+            if c3 == quote and text[i + 3:i + 4] != '"':  # 閉じる直前の " は中身
+                quote, n = "", 3
+        elif quote:
+            if c == "\\":
+                n = 2
+            elif c in '"\n':
+                quote = ""
+        elif c3 == '"""':
+            quote, n = c3, 3
+        elif c == '"':
+            quote = c
+        elif c2 == "//":
+            out.append(c2)
+            i = (text + "\n").index("\n", i)
+            continue
+        elif c2 == "/*":
+            depth, i = 1, i + 2
+            continue
+        out.append(text[i:i + n])
+        i += n
+    return "".join(out)
+
+
+def codeql_gradle_state(full: str, ref: str, private: bool, state_of_file: Callable[[str, bytes | None], str]) -> str:
+    """codeql-gradle の組の状態。apply-templates.sh と同じ条件で対象を決め、settings.gradle.kts から読む行まで見る。"""
+    if private:
+        return "na"  # 非公開リポジトリでは CodeQL が動かない
+    settings = fetch(full, ref, "settings.gradle.kts")
+    props = (fetch(full, ref, "gradle.properties") or b"").replace(b"\r", b"")
+    if settings is None or not re.search(rb"^[ \t]*org\.gradle\.caching[ \t]*=[ \t]*true[ \t]*$", props, re.M):
+        return "na"  # Kotlin DSL の Gradle でない、またはビルドキャッシュを使っていない
+    code = kts_code(settings.replace(b"\r", b"").decode("utf-8", "replace"))
+    reads = CODEQL_GRADLE in code
+    if not reads and "CODEQL_" in code:
+        return "custom"  # 同じ設定を settings.gradle.kts に直接書いている
+    content = fetch(full, ref, CODEQL_GRADLE)
+    if content is not None and not reads:
+        return "missing"  # ファイルはあるが読んでいない (apply-templates.sh が読む行を足す)
+    return state_of_file(CODEQL_GRADLE, content)
+
+
 def inspect(repo: dict, owner: str, versions: dict[str, tuple[str, set[str]]], ruleset_name: str) -> dict:
     full = f"{owner}/{repo['name']}"
     ref = (repo.get("defaultBranchRef") or {}).get("name") or "main"
@@ -170,7 +236,22 @@ def inspect(repo: dict, owner: str, versions: dict[str, tuple[str, set[str]]], r
         except RuntimeError as e:
             gitignore, gitignore_ok = None, False
             errors.append(f".gitignore: {e}")
+
+        def state_of_file(f: str, content: bytes | None) -> str:
+            if content is None and not gitignore_ok:
+                return "error"  # 除外か無しかを決められない
+            if content is None and ignored(gitignore, f, work):
+                return "ignored"
+            return file_state(content, versions[f])
+
         for name, files in SETS.items():
+            if name == "codeql-gradle":
+                try:
+                    row["sets"][name] = codeql_gradle_state(full, ref, private, state_of_file)
+                except RuntimeError as e:
+                    row["sets"][name] = "error"
+                    errors.append(f"{name}: {e}")
+                continue
             if name == "dependency-review" and private:
                 row["sets"][name] = "na"  # 依存関係グラフが要るので、非公開リポジトリでは動かない
                 continue
@@ -182,12 +263,7 @@ def inspect(repo: dict, owner: str, versions: dict[str, tuple[str, set[str]]], r
                     states[f] = "error"
                     errors.append(f"{f}: {e}")
                     continue
-                if content is None and not gitignore_ok:
-                    states[f] = "error"  # 除外か無しかを決められない
-                elif content is None and ignored(gitignore, f, work):
-                    states[f] = "ignored"
-                else:
-                    states[f] = file_state(content, versions[f])
+                states[f] = state_of_file(f, content)
             obsolete: dict[str, str] = {}
             for f in OBSOLETE.get(name, []):
                 try:
@@ -242,6 +318,10 @@ COLUMN_HELP = [
     ("claude",
      "PR のコメントを /claude で始めたときだけ、Claude がレビューや質問への回答をする (任意)",
      "PR の上で Claude を呼べないだけで、困ることは無い"),
+    ("codeql-gradle",
+     ("CodeQL のビルドでは、Gradle のビルドキャッシュを使わない (settings.gradle.kts から読む)。"
+      "ビルドキャッシュを使う Kotlin DSL の Gradle の、公開リポジトリだけ (ほかは — 対象外)"),
+     "Kotlin のコンパイルの結果がキャッシュから復元され、CodeQL が失敗するか、Kotlin を解析しないまま成功する"),
     ("ruleset",
      ("既定ブランチを守るルールセット (削除と force-push の禁止、PR を通した変更だけ)。"
       "非公開リポジトリは GitHub Free では使えない (— 対象外)"),
