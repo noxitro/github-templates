@@ -312,12 +312,21 @@ def checked(*lines):
     out("check", cwd, *lines)
 
 
+def symref(name, prefix):
+    """name が指す ref から prefix を外した名前。指していなければ空文字。
+
+    --short は使わない (同じ名前のタグやブランチがあると heads/main や remotes/origin/main の形になり、照合が外れる)。
+    """
+    ref = git_out("symbolic-ref", "--quiet", name)
+    return ref[len(prefix):] if ref.startswith(prefix) else ""
+
+
 def default_remote():
     """リモートを書かない git push の送り先。git と同じ順に見る。
 
     pushRemote、remote.pushDefault、branch.<b>.remote、リモートが 1 つだけならそれ、なければ origin。
     """
-    b = git_out("symbolic-ref", "--quiet", "--short", "HEAD")
+    b = symref("HEAD", "refs/heads/")
     remotes = git_out("remote").splitlines()
     return ((b and git_out("config", f"branch.{b}.pushRemote")) or git_out("config", "remote.pushDefault")
             or (b and git_out("config", f"branch.{b}.remote")) or (remotes[0] if len(remotes) == 1 else "origin"))
@@ -333,11 +342,10 @@ def protected_targets(args, remote):
     args = [a for a in args if a != "2>&1"]
     delete = any(a in ("--delete", "-d") for a in args)
     refspecs = [a for a in args if not a.startswith("-")][1:]
-    current = git_out("symbolic-ref", "--quiet", "--short", "HEAD")
-    protected = {"main", "master"}
-    head = git_out("symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD")
-    if head.startswith(remote + "/"):
-        protected.add(head[len(remote) + 1:])
+    current = symref("HEAD", "refs/heads/")
+    protected = {"main", "master"} | {symref(f"refs/remotes/{remote}/HEAD", f"refs/remotes/{remote}/")}
+    # push.default が upstream (古い名前は tracking) なら、送り先を書かないブランチは、同じ名前でなく上流のブランチへ行く。
+    upstream = git_out("config", "push.default") in ("upstream", "tracking")
 
     def short(name):
         # git と同じに、main と heads/main と refs/heads/main を同じブランチとして読む。
@@ -353,16 +361,19 @@ def protected_targets(args, remote):
             leases.setdefault(short(name), expect)
 
     found = []
-    # 引数なし・リモートだけの push は、いまのブランチを送る (push.default = simple)。
+    # 引数なし・リモートだけの push は、いまのブランチを送る。
     for spec in refspecs or ["HEAD"]:
         src, colon, dst = spec.partition(":")
         dst = dst if colon else src
         remove = delete or (dst and not src)
         dst = short(current if dst in ("HEAD", "@") else dst)
+        # HEAD と書いた push は、upstream でも同じ名前のブランチへ行く。
+        if upstream and dst and not colon and not delete and (not refspecs or src not in ("HEAD", "@")):
+            dst = short(git_out("config", f"branch.{dst}.merge")) or dst
         # いまのブランチが分からない (detached HEAD か、git の失敗) か、: だけ (同じ名前のブランチをすべて送る)。
         if not dst and (remove or bare or leases):
             out("deny", "送り先のブランチが分からず、既定ブランチの書き換えか削除かを確かめられない。push するブランチの名前を書く。")
-        if dst not in protected:
+        if not dst or dst not in protected:
             continue
         if remove:
             found.append((dst, "delete", "", ""))

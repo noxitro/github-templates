@@ -200,6 +200,22 @@ git -C "$T" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
 run ask Bash "git push --force-with-lease=trunk:$L origin trunk"
 run deny Bash "git push --force-with-lease origin trunk"
 run allow Bash "git push --force-with-lease origin trunk-x"
+# 同じ名前のブランチが手元にあっても、既定ブランチの名前を取り違えない
+E=$(mk base)
+git -C "$T" update-ref refs/remotes/origin/trunk "$E"; git -C "$T" update-ref refs/heads/origin/trunk "$E"
+run ask Bash "git push origin :trunk"
+git -C "$T" update-ref -d refs/heads/origin/trunk; git -C "$T" update-ref -d refs/remotes/origin/trunk
+# push.default が upstream なら、送り先を書かないブランチは上流 (branch.<b>.merge) へ行く。HEAD と書いたものと削除は同じ名前へ行く
+git -C "$T" config branch.work/x.merge refs/heads/main
+run allow Bash "git push --force-with-lease origin work/x"
+for d in upstream tracking; do
+  git -C "$T" config push.default "$d"
+  run deny Bash "git push --force-with-lease"; run deny Bash "git push --force-with-lease origin work/x"
+done
+run ask Bash "git push --force-with-lease=main:$L origin work/x"
+run allow Bash "git push origin work/x"
+run allow Bash "git push --force-with-lease origin HEAD"; run allow Bash "git push --delete origin work/x"
+git -C "$T" config --unset push.default; git -C "$T" config --unset branch.work/x.merge
 # 判定の本体 (Python) が git を動かせないときは、既定ブランチを見落としたまま通さない (git の無い PATH で Python を動かして試す)
 mkdir -p "$T/nogit"
 real=$("$PY" -c 'import sys; sys.stdout.write(sys.executable.replace("\\", "/"))')
@@ -349,6 +365,10 @@ RUN_PATH="$T/nogrep:$PATH" run deny Bash "git push fork work/x"
 git -C "$T" config branch.work.pushRemote fork
 git -C "$T" checkout -q -b work 2>/dev/null || git -C "$T" switch -q -c work 2>/dev/null
 run deny Bash "git push"
+# ブランチと同じ名前のタグがあっても、送り先のリモートを取り違えない
+git -C "$T" update-ref refs/tags/work "$(mk tagged)"; git -C "$T" update-ref refs/heads/work "$(mk tagged)"
+run deny Bash "git push"
+git -C "$T" update-ref -d refs/tags/work; git -C "$T" update-ref -d refs/heads/work
 git -C "$T" config --unset branch.work.pushRemote
 run allow Bash "git push"
 for k in remote.pushDefault branch.work.remote; do
