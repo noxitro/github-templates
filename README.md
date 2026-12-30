@@ -76,15 +76,14 @@ PR を作った本人は自分の PR を承認できず、クラウドのセッ�
 作成者が自分になるので、承認必須にしても誰も承認できず、毎回管理者の回避でマージすることになる。
 その AI は管理者として回避もできるので、承認必須にしても AI のマージは止まらない。
 
-自分とは別の身元 (GitHub App など) で動く AI の PR は、承認数を 1 にすれば、自分が承認するまで AI ではマージできなくなる。
+自分とは別の身元 (GitHub App など) で動く AI が作った PR は、承認数を 1 にすれば、自分が承認するまでその身元ではマージできなくなる。
 いまは「マージして」と頼んで AI にマージさせる使い方なので、0 のままにしている。その代わり、必須チェックが通った PR は、
 頼んでいなくても App の身元でマージできてしまう。
 
-AI に勝手にマージさせないことは、ルールではなく運用で守る (AI は PR を作るまで、マージは自分が判断する。
+AI に勝手にマージさせないことは、ルールではなく運用で守る (AI は PR を作って止め、自分がその PR のマージを頼んだときだけマージする。
 各リポジトリの AGENTS.md / CLAUDE.md に書いておく)。既定ブランチの force-push と削除も、管理者の身元で動く AI には
 ルールセットが効かないので、「ユーザーがその都度許可したときだけ」と AGENTS.md に書き、Claude Code では
-`push-guard.sh` が確認の画面を出す (下の「push の前に止める」)。共同作業者が加わったときや、App の身元で動く AI の
-マージを GitHub の側で止めたいときは、承認数を 1 にする。
+`push-guard.sh` が確認の画面を出す (下の「push の前に止める」)。共同作業者が加わったときは、承認数を 1 にする。
 
 ### 画面から手で取り込む場合
 
@@ -378,7 +377,7 @@ gitleaks は Windows なら `winget install Gitleaks.Gitleaks` で入れる。�
 | `.github/PULL_REQUEST_TEMPLATE.md` | PR の確認項目。リポジトリのテストのコマンドに直す |
 | `.editorconfig` | 文字コードの既定 (`bom_policy.py` と揃える)。改行コードは決めない |
 | `SECURITY.md` | 脆弱性の報告先 (Private vulnerability reporting)。使っている対策だけ表に残す |
-| `AGENTS.snippet.md` | 各リポジトリの AGENTS.md / CLAUDE.md に写す共通の決まり (AI はマージしない、など) |
+| `AGENTS.snippet.md` | 各リポジトリの AGENTS.md / CLAUDE.md に写す共通の決まり (AI は頼まれた PR だけをマージする、など) |
 | `.claude/settings.json`、`.claude/hooks/session-start.sh` | SessionStart の入口。Claude Code on the web では、このリポジトリを clone (あれば更新) して本体 `claude-hooks/session-start.sh` を呼び、フックと gitleaks を入れる。手元では共有の clone を更新する (上の「手元で有効にする」) |
 | `.claude/hooks/push-guard.sh` (`settings.json` の PreToolUse と `permissions.deny`) | PreToolUse の入口。本体 `claude-hooks/push-guard.sh` を呼び、手元でも web でも、Claude Code の push が pre-push を通らずに外へ出るのを止める (上の「push の前に止める」)。テストは `tests/push-guard.sh` |
 
@@ -456,7 +455,7 @@ OWNER=noxitro REPOS=all SETS=secret-scan,file-format bash scripts/apply-template
   `.claude/settings.json` は、以前の雛形そのままのときだけ新しい雛形に置き換える (ほかの設定が入っていれば、手で合わせるよう PR の本文に残す)。
   雛形から外したファイルは、以前の雛形そのままのときだけ消す。
   `.gitignore` で外しているパスにも入れない。どちらも PR の本文に残す。
-- PR のブランチは `templates/apply`。流し直すと、開いている PR の中身が置き換わる。マージは人が行う。
+- PR のブランチは `templates/apply`。流し直すと、開いている PR の中身が置き換わる。スクリプトはマージまではしない。
 - 必須の雛形が足りない公開リポジトリには、足りない組をすべて `SETS` に書く。一部だけだと pre-push が止める
   (上の「公開リポジトリには雛形を必須にする」)。
 - `SECURITY.md`・PR テンプレート・`dependabot.yml`・`.editorconfig` はリポジトリごとに中身を直すので配らない。
@@ -547,9 +546,9 @@ GPL / LGPL / AGPL のライセンスがあれば失敗させる (`git-hooks/scan
 ## AI エージェントの決まり
 
 `templates/AGENTS.snippet.md` を各リポジトリの AGENTS.md / CLAUDE.md に写す。
-要点は、AI は作業ブランチで PR を作るまでで、既定ブランチへのマージはユーザーが行うこと
-(「進めて」「全部やって」はマージの許可ではない)。ルールセットは承認数 0 なので、
-AI のマージは、ユーザーの身元でも App の身元でも仕組みでは止まらず、この決まりで止める。
+要点は、AI は作業ブランチで PR を作って止め、既定ブランチへのマージは、ユーザーがその PR のマージを頼んだときだけ行うこと
+(「進めて」「全部やって」はマージの許可ではない)。ルールセットは承認数 0 なので、必須チェックが通った PR のマージは、
+ユーザーの身元でも App の身元でも仕組みでは止まらず、この決まりで止める。
 
 ### 禁止リストに名前を足す
 
