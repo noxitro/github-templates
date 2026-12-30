@@ -111,6 +111,9 @@ jobs:
       - name: session-start
         shell: bash
         run: bash tests/session-start.sh
+      - name: session-start (cloud)
+        shell: bash
+        run: bash tests/session-start-cloud.sh
       - name: private-repos
         shell: bash
         run: bash tests/private-repos.sh

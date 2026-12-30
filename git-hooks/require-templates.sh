@@ -9,7 +9,8 @@
 # pre-push では、push するコミットに雛形があれば通す。既定ブランチ以外への push は、既定ブランチに入っていれば、
 # 雛形を入れる前に分かれたブランチや、履歴のつながらないブランチ (gh-pages など) も通す。雛形を消したブランチは止める。
 # 公開かどうかは、雛形が足りないときだけ GitHub に認証なしで聞く (手元の一覧は 1 日古いことがあり、
-# 公開に切り替えた直後の push を見逃すため)。確かめられないときは止める。
+# 公開に切り替えた直後の push を見逃すため)。読めたときは gh でも聞き、非公開と答えたときだけ外す。
+# 確かめられないときは止める。
 set -u
 DIR=$(dirname "$0")
 . "$DIR/enabled.sh"
@@ -113,7 +114,11 @@ done
 code=$(curl -q -s -L -m 15 -o /dev/null -w '%{http_code}' -H 'Git-Protocol: version=2' \
   "https://github.com/$slug.git/info/refs?service=git-upload-pack" 2>/dev/null) || code=000
 case "$code" in
-  200) ;;
+  200)
+    # クラウドのセッションでは github.com への通信にプロキシが認証を付けるので、非公開でも読めてしまう。
+    # gh が非公開とはっきり答えたときだけ外す。聞けないときは公開として扱う。
+    [ "$(gh api "repos/$slug" --jq .private 2>/dev/null < /dev/null | tr -d '\r')" = true ] && exit 0
+    ;;
   401 | 404) exit 0 ;;
   *)
     echo "require-templates: $slug が公開か非公開かを確かめられない (応答 $code) ので push を止めた。時間をおいて push し直す" >&2

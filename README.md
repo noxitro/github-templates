@@ -255,6 +255,7 @@ pre-push は、Python または gitleaks が無いと push を止める。ファ
 `refs/remotes/<remote>/HEAD` が無い) ときは全履歴を見るので、既に公開済みの古い履歴でも検出されることがある。
 その場合は `git remote set-head <remote> --auto` で既定ブランチを設定する。
 履歴を十分に確認できない shallow clone や、検査できないパス・コミット範囲がある場合も止める。
+Claude Code on the web では、セッションの初めに `claude-hooks/session-start.sh` が全部の履歴を取り、既定ブランチを設定する。
 ローカルフックは `--no-verify` や API で迂回できる。
 
 ### 手元にだけ置く一覧 (`~/.config/nox/`)
@@ -292,6 +293,7 @@ bash ~/.config/nox/github-templates/scripts/init-templates.sh
 
 - **対象**: 持ち主が noxitro の公開リポジトリ。非公開リポジトリ、フォーク、このリポジトリ自身は見ない。
   公開かどうかは、雛形が足りないときだけ GitHub に認証なしで聞く (読めれば公開)。確かめられないときは止める。
+  クラウドのセッションではプロキシが認証を付けて非公開でも読めるので、読めたときは `gh` でも聞き、非公開と答えたら外す。
 - **通すもの**: push するコミットに雛形があるもの。既定ブランチ以外への push は、既定ブランチに入っていれば、
   雛形を入れる前に分かれたブランチや、履歴のつながらないブランチ (`gh-pages` など) も通す。
   雛形を消したブランチと、既定ブランチから雛形を消す push は止める。
@@ -378,7 +380,7 @@ gitleaks は Windows なら `winget install Gitleaks.Gitleaks` で入れる。�
 | `.editorconfig` | 文字コードの既定 (`bom_policy.py` と揃える)。改行コードは決めない |
 | `SECURITY.md` | 脆弱性の報告先 (Private vulnerability reporting)。使っている対策だけ表に残す |
 | `AGENTS.snippet.md` | 各リポジトリの AGENTS.md / CLAUDE.md に写す共通の決まり (AI は頼まれた PR だけをマージする、など) |
-| `.claude/settings.json`、`.claude/hooks/session-start.sh` | SessionStart の入口。Claude Code on the web では、このリポジトリを clone (あれば更新) して本体 `claude-hooks/session-start.sh` を呼び、フックと gitleaks を入れる。手元では共有の clone を更新する (上の「手元で有効にする」) |
+| `.claude/settings.json`、`.claude/hooks/session-start.sh` | SessionStart の入口。Claude Code on the web では、このリポジトリを clone (あれば更新) して本体 `claude-hooks/session-start.sh` を呼び、フックと gitleaks を入れ、push の前の検査に要る履歴と既定ブランチを揃える。手元では共有の clone を更新する (上の「手元で有効にする」) |
 | `.claude/hooks/push-guard.sh` (`settings.json` の PreToolUse と `permissions.deny`) | PreToolUse の入口。本体 `claude-hooks/push-guard.sh` を呼び、手元でも web でも、Claude Code の push が pre-push を通らずに外へ出るのを止める (上の「push の前に止める」)。テストは `tests/push-guard.sh` |
 
 入口 (`.claude/hooks/` の 2 つ) と `settings.json` は、本体を呼ぶだけでほぼ変えない。本体 (`claude-hooks/`) を直しても配り直しは要らない。
