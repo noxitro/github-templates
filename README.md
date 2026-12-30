@@ -371,6 +371,13 @@ CodeQL は言語ごとに設定が違うので共通にしていない。**Setti
 Set up → Default** で足りる。ビルド手順を変えたい (C++ / C# / Kotlin など) ときだけ
 `github/codeql-action` の `init` / `analyze` を使うワークフローを各リポジトリに置く。
 
+Gradle のビルドキャッシュを使う (`gradle.properties` に `org.gradle.caching=true`) Kotlin のリポジトリは、
+下の「雛形を配る」の `codeql-gradle` も入れる。CodeQL の既定の設定は Gradle のキャッシュを前の回から復元するので、
+コンパイルの結果がビルドキャッシュから戻ると、CodeQL は解析するコードが無くて失敗するか、Kotlin を解析しないまま成功する。
+`codeql-gradle` は、環境変数 `CODEQL_*` があるビルドでだけビルドキャッシュを使わないようにする
+(普段のビルドと CI のキャッシュはそのまま効く)。
+Java だけのリポジトリは、CodeQL がビルドせずに解析する設定 (`build-mode: none`。既定の設定を新しく有効にするとこうなる) なら要らない。
+
 ### 雛形を配る (`scripts/apply-templates.sh`)
 
 `templates/` のうち中身を直さずに使えるものを、対象のリポジトリへ PR で入れる。手元で `gh auth login`
@@ -391,6 +398,7 @@ OWNER=noxitro REPOS=all SETS=secret-scan,file-format bash scripts/apply-template
 | `dependency-review` | `.github/workflows/dependency-review.yml` (非公開リポジトリには入れない) |
 | `claude` | `.github/workflows/claude.yml` |
 | `session-start` | `.claude/settings.json`、`.claude/hooks/session-start.sh`、`.claude/hooks/push-guard.sh` (以前の雛形の `.claude/hooks/push-guard.py` は消す) |
+| `codeql-gradle` | `gradle/codeql-build-cache.settings.gradle.kts` と、`settings.gradle.kts` でそれを読む 1 行 (`rootProject.name` の前に足す)。ビルドキャッシュを使う Kotlin DSL の Gradle の、公開リポジトリだけに入れる |
 
 - 既にあって中身が違うファイルは、以前の雛形のどれかと同じ中身 (このリポジトリの履歴で見る。改行コードの違いは無視) なら
   新しい雛形に置き換え、そうでなければ上書きしない (`OVERWRITE=true` で上書き。`.claude/settings.json` は除く)。
