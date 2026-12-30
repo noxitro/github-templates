@@ -7,7 +7,12 @@
 set -eu
 # Windows (Git for Windows の sh) では pwd が /c/... を返し、git 本体が読めないので C:/... の形にする。
 DIR=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
-chmod +x "$DIR"/pre-commit "$DIR"/commit-msg "$DIR"/pre-push "$DIR"/post-* "$DIR"/*.sh "$DIR"/*.py 2>/dev/null || true
+chmod +x "$DIR"/pre-commit "$DIR"/commit-msg "$DIR"/pre-push "$DIR"/post-* 2>/dev/null || true
+# git の記録に無い実行権限は外す。付いていると「手元の変更」になり、そのファイルが変わったときに git pull が止まる
+# (以前はここで *.sh と *.py のすべてに付けていた。ほかのスクリプトは sh や python を通して呼ぶので、要らない)。
+git -C "$DIR" ls-files -s . 2>/dev/null | while read -r mode _ _ file; do
+  [ "$mode" != 100644 ] || chmod a-x "$DIR/$file" 2>/dev/null || true
+done
 git config --global core.hooksPath "$DIR"
 echo "core.hooksPath (global) = $DIR を設定した。"
 

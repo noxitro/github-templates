@@ -108,6 +108,9 @@ jobs:
       - name: push-guard
         shell: bash
         run: bash tests/push-guard.sh
+      - name: install
+        shell: bash
+        run: bash tests/install.sh
       - name: session-start
         shell: bash
         run: bash tests/session-start.sh
