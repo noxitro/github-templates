@@ -66,6 +66,7 @@ start >/dev/null
 check "条件が揃えば次の版まで進む" v3 "$(version)"
 
 # Claude Code on the web の分岐は ~/.config/nox/github-templates を clone するので、ここでは試さない (ネットワークが要る)。
+# clone した後に呼ぶ本体は tests/session-start-cloud.sh で試す。
 
 echo "failures: $fails"
 [ "$fails" -eq 0 ]

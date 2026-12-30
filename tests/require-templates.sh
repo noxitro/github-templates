@@ -22,9 +22,17 @@ case "$*" in
 esac
 SH
 # gh api graphql: 無いファイルの別名 (f1 など) を FAKE_ABSENT で返す。
+# gh api repos/<owner>/<repo>: 非公開かどうかを FAKE_PRIVATE で返す。
 cat > "$T/bin/gh" <<'SH'
 #!/bin/sh
 echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/"*)
+    [ "${FAKE_GH_FAIL:-}" != 1 ] || { echo '{"message":"Not Found"}'; exit 1; }
+    printf '%s\n' "${FAKE_PRIVATE:-false}"
+    exit 0
+    ;;
+esac
 cat > "$CALLS.query"
 [ "${FAKE_GH_FAIL:-}" != 1 ] || exit 1
 [ -z "${FAKE_ABSENT:-}" ] || printf '%s\n' $FAKE_ABSENT
@@ -86,6 +94,14 @@ t block "大文字の混ざった URL" "$before" refs/heads/main https://github.
 FAKE_CODE=401 t pass "非公開リポジトリ" "$before" refs/heads/main
 FAKE_CODE=404 t pass "見つからないリポジトリ" "$before" refs/heads/main
 FAKE_FORK=true t pass "フォーク" "$before" refs/heads/main
+# クラウドのセッションではプロキシが認証を付けるので、非公開でも 200 が返る。gh に聞き直して見分ける
+FAKE_PRIVATE=true t pass "200 が返っても gh が非公開と答える" "$before" refs/heads/main
+FAKE_PRIVATE=true t pass "200 が返っても gh が非公開と答える (プロキシの URL)" "$before" refs/heads/main http://127.0.0.1:1234/git/noxitro/example
+grep -q '^gh api repos/noxitro/example ' "$CALLS" && ok "push 先のリポジトリを gh に聞いている" || ng "gh に聞いたリポジトリが違う"
+FAKE_PRIVATE=false t block "200 で gh も公開と答える" "$before" refs/heads/main
+FAKE_GH_FAIL=1 t block "200 で gh に聞けない" "$before" refs/heads/main
+FAKE_PRIVATE=null t block "200 で gh の答えが読めない" "$before" refs/heads/main
+FAKE_CODE=503 FAKE_PRIVATE=true t block "GitHub の障害なら gh には聞かない" "$before" refs/heads/main "" 確かめられない
 FAKE_CODE=000 t block "GitHub に届かない" "$before" refs/heads/main "" 確かめられない
 FAKE_CODE=503 t block "GitHub の障害" "$before" refs/heads/main "" 確かめられない
 t pass "ほかの持ち主" "$before" refs/heads/main https://github.com/someone/example
@@ -129,6 +145,7 @@ pre_push() {
 pre_push block "雛形なし" "$before"
 pre_push pass "雛形あり" "$after"
 FAKE_CODE=401 pre_push pass "非公開で雛形なし" "$before"
+FAKE_PRIVATE=true pre_push pass "非公開で雛形なし (200 が返る環境)" "$before"
 # メモリ不足などで grep や sed を起動できないとき、検査を飛ばして通さない
 for c in grep sed; do
   mkdir -p "$T/broken-$c"
