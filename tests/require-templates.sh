@@ -129,6 +129,20 @@ pre_push() {
 pre_push block "雛形なし" "$before"
 pre_push pass "雛形あり" "$after"
 FAKE_CODE=401 pre_push pass "非公開で雛形なし" "$before"
+# メモリ不足などで grep や sed を起動できないとき、検査を飛ばして通さない
+for c in grep sed; do
+  mkdir -p "$T/broken-$c"
+  printf '#!/bin/sh\nexit 254\n' > "$T/broken-$c/$c"
+  chmod +x "$T/broken-$c/$c"
+  if printf 'refs/heads/x %s refs/heads/main %s\n' "$before" 0000000000000000000000000000000000000000 |
+    PATH="$T/broken-$c:$PATH" sh "$ROOT/git-hooks/pre-push" origin https://github.com/noxitro/example > "$T/out" 2>&1; then
+    ng "pre-push: $c が動かないのに通した"
+  elif grep -q '^require-templates: ' "$T/out"; then
+    ok "pre-push: $c が動かなければ止める"
+  else
+    ng "pre-push: $c が動かないとき、require-templates が止めていない"
+  fi
+done
 
 # 公開への切り替え (name-guard.py)
 git remote add origin https://github.com/noxitro/example

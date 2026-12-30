@@ -62,6 +62,14 @@ fi
 
 url=$1 remote=$2 sha=$3 remote_ref=$4
 slug=$(nox_repo_slug "$url")
+if [ -z "$slug" ]; then
+  case "$url" in
+    */*/*)
+      echo "require-templates: push 先 ($url) のリポジトリ名を読み取れないので push を止めた。もう一度 push する" >&2
+      exit 1
+      ;;
+  esac
+fi
 target "$slug" || exit 0
 
 # $1 のツリーにある雛形を 1 行ずつ出す。
