@@ -468,6 +468,7 @@ shellcheck も走らせる (warning 以上だけ。info と style は出さな�
 | `off` | 走らせない |
 
 - 特定の指摘を外すときは、その行に `# shellcheck disable=SC2086` と理由を書くか、リポジトリに `.shellcheckrc` を置く。
+- shellcheck が途中で失敗して検査できなかったときは、`warn` なら警告を出し、`error` なら失敗させる。
 - shellcheck は ubuntu-latest に入っているものを使い、版は固定しない (警告だけの既定では、版が上がって指摘が増えても CI は落ちない)。
 - 雛形は `.github/**` に加えて `**.sh`・`**.bash` の変更でも走る。拡張子の無いスクリプトだけを変えたときは走らないので、
   そのときは Actions の画面から手動で走らせる (`workflow_dispatch`)。

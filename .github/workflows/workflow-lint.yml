@@ -113,7 +113,15 @@ jobs:
           echo "検査対象: ${#files[@]} 件"
           # -S warning: info と style は出さない。注釈は gcc 形式から GitHub の形に直す
           # (% は注釈の中で特別な意味を持つので先に %25 にする)。
-          out=$(shellcheck -S warning -f gcc -- "${files[@]}" || true)
+          rc=0
+          out=$(shellcheck -S warning -f gcc -- "${files[@]}") || rc=$?
+          # 0 は指摘なし、1 は指摘あり。ほかは検査が最後まで終わっていないので、「指摘なし」と取り違えない。
+          if [ "$rc" -gt 1 ]; then
+            [ -z "$out" ] || printf '%s\n' "$out"
+            echo "::${level}::shellcheck が終了コード ${rc} で終わった。検査できていないファイルがある (理由はジョブのログにある)"
+            [ "$MODE" = "warn" ] || exit 1
+            exit 0
+          fi
           if [ -z "$out" ]; then
             echo "指摘なし"
             exit 0
