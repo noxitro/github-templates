@@ -10,9 +10,14 @@
 - **`main` の履歴の書き換え (force-push) と削除は、ユーザーがその都度、明示的に許可したときだけ行う。**
   マージ済みのコミットが失われたり、CI と秘密情報の検査を通っていない履歴に置き換わったりするため。
   許可は 1 回の push に限る (「進めて」などの一般的な指示や、前に受けた許可は使わない)。
-  書き換えるときは `--force-with-lease` を使い (`--force` / `-f` / `+main` は使わない)、
-  直前に `git fetch` で `origin/main` を確かめて、他人のコミットを消さないことを確認する。
-  Claude Code ではこの push のときに確認の画面が出る (`.claude/hooks/push-guard.sh`)。
+  Claude Code では、この push のときに、消えるコミットの一覧を添えた確認の画面が出る
+  (`.claude/hooks/push-guard.sh`。期待値を SHA で書いていない書き換えは止める)。
+  書き換えるときは次の順に進める (`--force` / `-f` / `+main` は使わない)。
+  1. `git fetch origin` のあと、`git log --oneline main..origin/main` で消えるコミットを確かめ、
+     その一覧と `origin/main` の SHA をユーザーに見せて許可を得る。
+  2. `git push --force-with-lease=main:<見せた SHA> origin main` のように、期待値を SHA で書く。
+     期待値の無い `--force-with-lease` は、直前の fetch (IDE のバックグラウンド fetch を含む) で
+     追跡ブランチが新しくなると、見ていないコミットまで消すので使わない。
 
 `main` はルールセット (noxitro/github-templates の `rulesets/protect-default-branch.json`) で守っている。
 ユーザーの身元で動くエージェントはルールセットでは止まらないので、上の規則を守る。

@@ -20,7 +20,7 @@ fails=0
 run() {
   exp=$1 tool=$2 cmd=$3
   json=$("$PY" -c 'import json,sys;print(json.dumps({"tool_name":sys.argv[1],"tool_input":{"command":sys.argv[2]},"cwd":sys.argv[3]}))' "$tool" "$cmd" "$CWD")
-  out=$(printf '%s' "$json" | (cd "${RUN_DIR:-$T}" && bash "$G") 2>&1); rc=$?
+  out=$(printf '%s' "$json" | (cd "${RUN_DIR:-$T}" && PATH="${RUN_PATH:-$PATH}" bash "$G") 2>&1); rc=$?
   got=allow; [ "$rc" -eq 2 ] && got=deny; { [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; } && got="error($rc)"
   if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '"permissionDecision": *"ask"'; then got=ask; fi
   if [ "$got" = "$exp" ]; then
@@ -141,34 +141,125 @@ run allow Bash "git lfs pull"
 run deny Bash "$(printf 'cat <<EOF | bash\ngit push --no-verify\nEOF')"
 run deny Bash "$(printf 'cat <<EOF | sudo cat | sh -s\ngit push --no-verify\nEOF')"
 run allow Bash "$(printf 'cat <<EOF | tee notes.md\nrun git push --no-verify\nEOF')"
-# 既定ブランチの書き換え (--force-with-lease) と削除は、ユーザーに確認を求める (ask)
+mk() { # mk <件名> [親] : 空のツリーでコミットを作る (フックを通さない)
+  GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid \
+    git -C "$T" commit-tree "$(git -C "$T" mktree </dev/null)" -m "$1" ${2:+-p "$2"}
+}
+# 既定ブランチの書き換えは、期待値を SHA で書いた --force-with-lease=<ブランチ>:<SHA> だけ、ユーザーに確認を求める (ask)。
+# 期待値の無いもの・名前で書いたものは、直前の fetch で取り込んだ見ていないコミットまで消すので止める。削除も確認を求める
 git -C "$T" symbolic-ref HEAD refs/heads/main
-for c in "git push --force-with-lease origin main" "git push origin main --force-with-lease" \
-         "git push --force-with-lease=main origin main" "git push --force-with-lease origin HEAD:main" \
-         "git push --force-with-lease origin HEAD:refs/heads/main" "git push --force-with-lease origin HEAD" \
-         "git push --force-with-lease" "git push --force-with-lease origin" "git push -u --force-with-lease origin master" \
-         "git push --delete origin main" "git push -d origin master" "git push origin :main" \
-         "git push --force-with-lease origin work/x main"; do
+L=0123abc
+for c in "git push --force-with-lease=main:$L origin main" "git push origin main --force-with-lease=main:$L" \
+         "git push --force-with-lease=main:$L origin HEAD:main" "git push --force-with-lease=main:$L origin HEAD" \
+         "git push --force-with-lease=refs/heads/main:$L origin HEAD:refs/heads/main" \
+         "git push --force-with-lease=heads/main:$L origin HEAD:heads/main" \
+         "git push --force-with-lease=main:$L origin @" "git push --force-with-lease=main:$L" \
+         "git push -u --force-with-lease=master:$L origin master" \
+         "git push --force-with-lease=main:$L origin work/x main" \
+         "git push --delete origin main" "git push -d origin master" "git push origin :main"; do
   run ask Bash "$c"
 done
-run ask PowerShell "git push --force-with-lease origin main"
+run ask PowerShell "git push --force-with-lease=main:$L origin main"
+for c in "git push --force-with-lease origin main" "git push origin main --force-with-lease" \
+         "git push --force-with-lease=main origin main" "git push --force-with-lease=main: origin main" \
+         "git push --force-with-lease=main:origin/main origin main" "git push --force-with-lease=main:cafe origin main" \
+         "git push --force-with-lease origin HEAD:main" "git push --force-with-lease origin HEAD:heads/main" \
+         "git push --force-with-lease origin HEAD" "git push --force-with-lease origin @" \
+         "git push --force-with-lease" "git push --force-with-lease origin" \
+         "git push --force-with-lease --force-with-lease=main:$L origin main" \
+         "git push --force-with-lease=work/x:$L origin work/x HEAD:main --force-with-lease"; do
+  run deny Bash "$c"
+done
+# 同じブランチに 2 つ書くと、git は先に書いた方の期待値を使う。書き換えが 2 本あれば、どちらも期待値が要る
+run deny Bash "git push --force-with-lease=main --force-with-lease=main:$L origin main"
+run ask Bash "git push --force-with-lease=main:$L --force-with-lease=main origin main"
+run deny Bash "git push --force-with-lease=main:$L --force-with-lease=master origin main master"
+# lease の名前に書いた HEAD は、git ではいまのブランチの指定にならない (それだけなら、書き換えにならない普通の push)
+run deny Bash "git push --force-with-lease=HEAD:$L --force-with-lease=main origin main"
+run allow Bash "git push --force-with-lease=HEAD:$L origin main"
 for c in "git push origin main" "git push origin HEAD" "git push" "git push -u origin main" \
          "git push --force-with-lease origin main-next" "git push --force-with-lease origin HEAD:work/x" \
-         "git push --delete origin work/main"; do
+         "git push --delete origin work/main" "git push --force-with-lease=work/x:$L origin work/x main"; do
   run allow Bash "$c"
 done
 git -C "$T" symbolic-ref HEAD refs/heads/work/x
 run allow Bash "git push --force-with-lease"
 run allow Bash "git push --force-with-lease origin HEAD"
+# 送り先のブランチが分からない書き換えと削除 (detached HEAD、同じ名前のブランチをすべて送る : だけの refspec) は止める
+git -C "$T" update-ref --no-deref HEAD "$(mk detached)"
+for c in "git push --force-with-lease origin HEAD" "git push --force-with-lease" "git push --force-with-lease=main:$L" \
+         "git push --delete origin HEAD" "git push --force-with-lease origin :"; do
+  run deny Bash "$c"
+done
+for c in "git push origin HEAD" "git push origin :" "git push --force-with-lease origin HEAD:work/x"; do
+  run allow Bash "$c"
+done
+git -C "$T" symbolic-ref HEAD refs/heads/work/x
 # 既定ブランチの名前は refs/remotes/<remote>/HEAD から取る
 git -C "$T" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
-run ask Bash "git push --force-with-lease origin trunk"
+run ask Bash "git push --force-with-lease=trunk:$L origin trunk"
+run deny Bash "git push --force-with-lease origin trunk"
 run allow Bash "git push --force-with-lease origin trunk-x"
 git -C "$T" symbolic-ref --delete refs/remotes/origin/HEAD
 run allow Bash "git push --force-with-lease origin trunk"
+# 判定の結果を取り出すコマンドが起動に失敗しても、確認を出さずに通さない (失敗するだけのものを PATH の先頭に置いて試す)
+mkdir -p "$T/nocmd"
+for t in sed awk head tail cut; do printf '#!/bin/sh\nexit 127\n' > "$T/nocmd/$t"; chmod +x "$T/nocmd/$t"; done
+RUN_PATH="$T/nocmd:$PATH" run ask Bash "git push --force-with-lease=main:$L origin main"
 # 確認を求める push でも、フックが入っていなければ止める
-git -C "$T" config core.hooksPath "$T/nowhere"; run deny Bash "git push --force-with-lease origin main"
+git -C "$T" config core.hooksPath "$T/nowhere"; run deny Bash "git push --force-with-lease=main:$L origin main"
 git -C "$T" config core.hooksPath "$HOOKS"
+
+# 確認の画面には、消えるコミットと、代わりに入るコミットの一覧を出す
+# reason <コマンド> <画面に出るはずの文字列>... : ! で始めたものは、出ないはずの文字列。
+# Python の既定の文字コードが UTF-8 でない環境 (日本語の Windows は cp932) でも件名を読めるように、その状態で動かす。
+reason() {
+  cmd=$1; shift
+  json=$("$PY" -c 'import json,sys;print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]},"cwd":sys.argv[2]}))' "$cmd" "$CWD")
+  out=$(printf '%s' "$json" | (cd "$T" && PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 LC_ALL=C bash "$G") 2>&1)
+  text=$(printf '%s' "$out" | "$PY" -c 'import json,sys
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+print(json.loads(sys.stdin.buffer.read().decode("utf-8"))["hookSpecificOutput"]["permissionDecisionReason"])' 2>&1) || text="$out"
+  for want in "$@"; do
+    has=yes; printf '%s' "$text" | grep -qF -- "${want#!}" || has=no
+    exp=yes; [ "$want" = "${want#!}" ] || exp=no
+    if [ "$has" = "$exp" ]; then
+      printf 'ok   reason %s : %s\n' "$cmd" "$want"
+    else
+      printf 'FAIL reason %s : %s\n     %s\n' "$cmd" "$want" "$text"
+      fails=$((fails + 1))
+    fi
+  done
+}
+A=$(mk base); B=$(mk "PR で入った変更" "$A"); C=$(mk "だれかが後から入れた変更" "$B"); D=$(mk "手元で書き直した変更" "$A")
+git -C "$T" update-ref refs/heads/main "$D"
+git -C "$T" update-ref refs/remotes/origin/main "$C"
+git -C "$T" symbolic-ref HEAD refs/heads/main
+reason "git push --force-with-lease=main:$C origin main" "消えるコミット: 2 件" "${B:0:7} PR で入った変更" "だれかが後から入れた変更" \
+       "PR を通らずに入るコミット: 1 件" "${D:0:7} 手元で書き直した変更" "!が期待値と違う" "!base"
+# 期待値が手元の origin/main と違えば、fetch 後に入ったコミットがあると注意する
+reason "git push --force-with-lease=main:$B origin main" "消えるコミット: 1 件" "!だれかが後から入れた変更" "手元の origin/main (${C:0:7}) が期待値と違う"
+reason "git push --force-with-lease=main:fedcba9 origin main" "期待値 fedcba9 が手元に無く"
+reason "git push --force-with-lease=main:$C origin nowhere:main" "送る側 nowhere が手元に無く"
+# 一覧は 10 件まで
+P=$A; for n in 1 2 3 4 5 6 7 8 9 10 11 12; do P=$(mk "old-$n." "$P"); done
+reason "git push --force-with-lease=main:$P origin main" "消えるコミット: 12 件" "old-12." "old-3." "!old-2." "... ほか 2 件"
+# 削除では、ほかのリモート追跡ブランチから辿れなくなるコミットを出す
+git -C "$T" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git -C "$T" update-ref refs/remotes/origin/work/x "$B"
+reason "git push origin :main" "main を origin から削除" "削除される先頭: ${C:0:7}" "辿れなくなるコミット: 1 件" "  ${C:0:7} だれかが後から入れた変更" "!PR で入った変更"
+# 既定ブランチが 2 本あれば、どちらの説明も出す
+reason "git push --force-with-lease=main:$C origin main :master" "main の履歴を書き換える" "master を origin から削除" "origin/master が無く"
+# リモートを書かない push では、git が選ぶ既定のリモートの追跡ブランチと比べる
+git -C "$T" remote add upstream https://github.com/noxitro/example-upstream
+git -C "$T" config remote.pushDefault upstream
+git -C "$T" update-ref refs/remotes/upstream/main "$B"
+reason "git push --force-with-lease=main:$C" "手元の upstream/main (${B:0:7}) が期待値と違う"
+git -C "$T" config --unset remote.pushDefault
+git -C "$T" remote remove upstream
+git -C "$T" symbolic-ref --delete refs/remotes/origin/HEAD
+for r in refs/heads/main refs/remotes/origin/main refs/remotes/origin/work/x; do git -C "$T" update-ref -d "$r"; done
+git -C "$T" symbolic-ref HEAD refs/heads/work/x
 
 # gh api: 宛先とメソッドで見る。読み取りと、本文やほかのコマンドに出てくるだけのものは止めない
 for c in 'gh api repos/{owner}/{repo}/contents/a.txt -X PUT --input f.json' \
@@ -241,6 +332,9 @@ git -C "$T" checkout -q -b work 2>/dev/null || git -C "$T" switch -q -c work 2>/
 run deny Bash "git push"
 git -C "$T" config --unset branch.work.pushRemote
 run allow Bash "git push"
+for k in remote.pushDefault branch.work.remote; do
+  git -C "$T" config "$k" fork; run deny Bash "git push"; git -C "$T" config --unset "$k"
+done
 # nox.hooks = true なら pre-push が検査するので通す
 git -C "$T" config nox.hooks true; run allow Bash "git push fork work/x"; git -C "$T" config --unset nox.hooks
 # このリポジトリも push 先もほかの人のもの (clone した人の push) は、本体の検査をせずに通す

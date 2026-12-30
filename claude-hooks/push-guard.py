@@ -1,7 +1,8 @@
 # push-guard.sh から呼ぶ判定の本体。入力 (フックの JSON) は標準入力で受け取る。
 # 結果は標準出力に、1 行目が allow / deny / check、2 行目以降が理由 (deny)。check のときは 2 行目が作業ディレクトリ、
-# 3 行目が種類 (push / subtree / gh)、4 行目が push 先の指定 (リモート名・URL・gh の <owner>/<name>。空なら既定の push 先)。
-# 5 行目があれば、それは Claude Code にユーザーへの確認を求める JSON (既定ブランチの書き換えか削除)。
+# 3 行目が種類 (push / subtree / gh)、4 行目が push 先の指定 (リモート名・URL・gh の <owner>/<name>。
+# gh で所有者を書いていないときだけ空)。5 行目があれば、それは Claude Code にユーザーへの確認を求める JSON
+# (既定ブランチの書き換えか削除)。
 import json
 import re
 import subprocess
@@ -287,44 +288,114 @@ def gh_api_writes(args):
 
 
 def git_out(*args):
+    # 件名やブランチ名は UTF-8。指定しないと、Windows の Python はシステムの文字コード (cp932 など) で読もうとして失敗する。
     try:
-        r = subprocess.run(["git", "-C", cwd or ".", *args], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["git", "-C", cwd or ".", *args], capture_output=True, encoding="utf-8", errors="replace", timeout=10)
     except (OSError, subprocess.SubprocessError):
         return ""
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def protected_target(args):
-    """決まった形の git push の引数から、既定ブランチの書き換え (--force-with-lease) か削除になるものを探す。
+def default_remote():
+    """リモートを書かない git push の送り先。git と同じ順に見る。
 
-    見つかればそのブランチ名を、無ければ空文字を返す。既定ブランチは、push 先の refs/remotes/<remote>/HEAD と、
-    分からない場合に備えて main / master の両方とする。
+    pushRemote、remote.pushDefault、branch.<b>.remote、リモートが 1 つだけならそれ、なければ origin。
+    """
+    b = git_out("symbolic-ref", "--quiet", "--short", "HEAD")
+    remotes = git_out("remote").splitlines()
+    return ((b and git_out("config", f"branch.{b}.pushRemote")) or git_out("config", "remote.pushDefault")
+            or (b and git_out("config", f"branch.{b}.remote")) or (remotes[0] if len(remotes) == 1 else "origin"))
+
+
+def protected_targets(args, remote):
+    """決まった形の git push の引数から、既定ブランチの書き換え (--force-with-lease) か削除になるものを集める。
+
+    (ブランチ名, "rewrite" か "delete", 送る側, 期待値) の並びを返す (無ければ空)。
+    既定ブランチは、push 先の refs/remotes/<remote>/HEAD と、分からない場合に備えて main / master の両方とする。
+    書き換えの期待値を SHA で書いていないものと、送り先のブランチが分からない書き換え・削除は、ここで止める。
     """
     args = [a for a in args if a != "2>&1"]
-    force = any(a.startswith("--force-with-lease") for a in args)
     delete = any(a in ("--delete", "-d") for a in args)
-    positional = [a for a in args if not a.startswith("-")]
-    remote, refspecs = (positional[0], positional[1:]) if positional else ("origin", [])
+    refspecs = [a for a in args if not a.startswith("-")][1:]
     current = git_out("symbolic-ref", "--quiet", "--short", "HEAD")
     protected = {"main", "master"}
     head = git_out("symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD")
     if head.startswith(remote + "/"):
         protected.add(head[len(remote) + 1:])
 
-    def branch(name):
-        if name == "HEAD":
-            name = current
-        return name[len("refs/heads/"):] if name.startswith("refs/heads/") else name
+    def short(name):
+        # git と同じに、main と heads/main と refs/heads/main を同じブランチとして読む。
+        return re.sub(r"^(refs/)?heads/", "", name)
 
-    if not refspecs:
-        # 引数なし・リモートだけの push は、いまのブランチを送る (push.default = simple)。
-        return branch("HEAD") if force and branch("HEAD") in protected else ""
-    for spec in refspecs:
-        src, _, dst = spec.partition(":")
-        dst = branch(dst if ":" in spec else src)
-        if dst in protected and (force or delete or (":" in spec and src == "")):
-            return dst
-    return ""
+    # --force-with-lease は、単独なら送るブランチすべて、=<ref>[:<期待値>] ならそのブランチだけを書き換える。
+    # 同じブランチに 2 つ書くと、git は先に書いた方の期待値を使う。<ref> の HEAD は、いまのブランチの指定にならない。
+    bare = "--force-with-lease" in args
+    leases = {}
+    for a in args:
+        if a.startswith("--force-with-lease="):
+            name, _, expect = a[len("--force-with-lease="):].partition(":")
+            leases.setdefault(short(name), expect)
+
+    found = []
+    # 引数なし・リモートだけの push は、いまのブランチを送る (push.default = simple)。
+    for spec in refspecs or ["HEAD"]:
+        src, colon, dst = spec.partition(":")
+        dst = dst if colon else src
+        remove = delete or (dst and not src)
+        dst = short(current if dst in ("HEAD", "@") else dst)
+        # いまのブランチが分からない (detached HEAD か、git の失敗) か、: だけ (同じ名前のブランチをすべて送る)。
+        if not dst and (remove or bare or leases):
+            out("deny", "送り先のブランチが分からず、既定ブランチの書き換えか削除かを確かめられない。push するブランチの名前を書く。")
+        if dst not in protected:
+            continue
+        if remove:
+            found.append((dst, "delete", "", ""))
+        elif bare or dst in leases:
+            # 期待値は SHA だけ。origin/main のような名前は push の時点の追跡ブランチになり、期待値が無いのと同じ。
+            if bare or not re.fullmatch(r"[0-9a-fA-F]{7,64}", leases[dst]):
+                out("deny", (
+                    f"既定ブランチ {dst} の書き換えは、期待値を SHA で書いた --force-with-lease={dst}:<SHA> だけを通す。"
+                    "期待値が無いと、直前の fetch で取り込んだ、見ていないコミットまで消す。"
+                    f"git log --oneline {src}..{remote}/{dst} で消えるコミットを確かめ、ユーザーに見せて許可を得てから、"
+                    f"その時の {remote}/{dst} の SHA を期待値に書く (AGENTS.md の「ブランチと取り込み」)。"))
+            found.append((dst, "rewrite", src, leases[dst]))
+    return found
+
+
+def commit_list(title, *revs, limit=10):
+    """revs で選んだコミットの件数と、新しい順に limit 件までの「短い SHA 件名」を、画面に出す行の並びで返す。"""
+    count = git_out("rev-list", "--count", *revs)
+    if not count.isdigit():
+        return [f"{title}: 数えられなかった"]
+    subjects = git_out("log", f"--max-count={limit}", "--encoding=UTF-8", "--format=%h %s", *revs).splitlines()
+    more = [f"... ほか {int(count) - limit} 件"] if int(count) > limit else []
+    return [f"{title}: {count} 件"] + ["  " + x for x in subjects + more]
+
+
+def ask_lines(dst, kind, src, expect, remote):
+    """確認の画面に出す説明の行。消えるコミットの一覧を添え、画面だけで判断できるようにする。"""
+    tracking = git_out("rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}/{dst}^{{commit}}")
+    if kind == "delete":
+        lines = [f"既定ブランチ {dst} を {remote} から削除する push。"]
+        if not tracking:
+            return lines + [f"手元に {remote}/{dst} が無く、削除される中身を確かめられない。git fetch {remote} してから確かめる。"]
+        lines.append("削除される先頭: " + git_out("log", "-1", "--encoding=UTF-8", "--format=%h %s", tracking))
+        # 比べる相手から、消すブランチと、その別名の <remote>/HEAD を除く。
+        return lines + commit_list("ほかのリモート追跡ブランチに無く、削除で辿れなくなるコミット", tracking, "--not",
+                                   f"--exclude={remote}/{dst}", f"--exclude={remote}/HEAD", "--remotes")
+    lines = [f"既定ブランチ {dst} の履歴を書き換える push (期待値 {expect})。"]
+    old = git_out("rev-parse", "--verify", "--quiet", f"{expect}^{{commit}}")
+    new = git_out("rev-parse", "--verify", "--quiet", f"{src}^{{commit}}")
+    if not old:
+        lines.append(f"期待値 {expect} が手元に無く、消えるコミットを数えられない。git fetch {remote} してから確かめる。")
+    elif not new:
+        lines.append(f"送る側 {src} が手元に無く、消えるコミットを数えられない。")
+    else:
+        lines += commit_list("消えるコミット", old, "--not", new)
+        lines += commit_list("代わりに、PR を通らずに入るコミット", new, "--not", old)
+    if old and tracking and tracking != old:
+        lines.append(f"注意: 手元の {remote}/{dst} ({tracking[:7]}) が期待値と違う。fetch 後に新しいコミットが入っていないか確かめる。")
+    return lines
 
 
 for seg in re.split(r"[;&|()\n`]|\$\(", plain):
@@ -398,15 +469,15 @@ if pushing:
     if "\n" in one or not re.fullmatch(form, one):
         out("deny", f"決まった形でない git push は通さない (単独の 1 行で、git と push の間に何も挟まない): {cmd.strip()}")
     # push 先は、オプションを除いた最初の語 (リモート名か URL)。無ければ既定の push 先。
-    dest = first_arg([w for w in one.split()[2:] if w != "2>&1"], set())[0]
-    target = protected_target(one.split()[2:])
-    if target:
+    dest = first_arg([w for w in one.split()[2:] if w != "2>&1"], set())[0] or default_remote()
+    targets = protected_targets(one.split()[2:], dest)
+    if targets:
+        reason = [line for t in targets for line in ask_lines(*t, dest)]
+        reason.append("ユーザーがその都度許可したときだけ実行する (AGENTS.md の「ブランチと取り込み」)。")
         out("check", cwd, "push", dest, json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "ask",
-            "permissionDecisionReason": (
-                f"既定ブランチ {target} の履歴の書き換えか削除になる push。ユーザーがその都度許可したときだけ実行する"
-                " (AGENTS.md の「ブランチと取り込み」)。"),
+            "permissionDecisionReason": "\n".join(reason),
         }}, ensure_ascii=False))
     out("check", cwd, "push", dest)
 if inner:
@@ -415,5 +486,6 @@ if inner:
     segs = [s for s in re.split(SEP, re.sub(r"\s+2>&1\s*$", "", plain.strip())) if s.strip()]
     if len(inner) != 1 or len(segs) != 1 or inner[0][0] != 0:
         out("deny", f"内部で git push するコマンドは、単独の 1 行で実行する (前に代入や cd などを置かない): {cmd.strip()}")
-    out("check", cwd, inner[0][1], inner[0][2])
+    kind, dest = inner[0][1:]
+    out("check", cwd, kind, dest if dest or kind == "gh" else default_remote())
 out("allow")

@@ -143,16 +143,26 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 `push-guard.sh` と `permissions.deny` は事故を防ぐためのもので、わざと抜けようとするエージェントへの境界ではない
 (たとえばスクリプトに書いてから実行する push、git の alias、変数に入れてから `eval` するコマンド、GraphQL でのコミットは見ていない)。
 
-- **push の形**: 単独の 1 行の `git push` で、オプションは `-u` / `--set-upstream` / `--force-with-lease[=<ref>]` / `--delete` / `-d` /
+- **push の形**: 単独の 1 行の `git push` で、オプションは `-u` / `--set-upstream` / `--force-with-lease[=<ref>[:<SHA>]]` / `--delete` / `-d` /
   `--tags` / `--follow-tags` だけ (ブランチとの順番は問わない。`git push origin --delete work/old` も通る)。
   `git add ... && git commit ... && git push` のようにつなげたもの、コメントを付けたもの、`2>/dev/null` などは止めるので、push だけを別に実行する。
   `--force` / `-f` と、同じ意味になる `+` で始まる refspec (`git push origin +main`) も止める。
   `gh repo create --push` と `git subtree push` も、前に代入や `cd` を置かず単独の 1 行で実行する。
 - **既定ブランチの書き換えと削除は確認を求める**: 上の形のうち、既定ブランチ (push 先の `refs/remotes/<remote>/HEAD` と、
-  `main` / `master`) への `--force-with-lease` と、`--delete` / `-d` / `:main` での削除は、Claude Code にユーザーへの確認を求める
+  `main` / `master`) の書き換えと、`--delete` / `-d` / `:main` での削除は、Claude Code にユーザーへの確認を求める
   (PreToolUse の `permissionDecision: "ask"`)。ルールセットは管理者 (= ユーザーの身元で動く AI) には効かないので、
   「ユーザーがその都度許可したときだけ」という AGENTS.snippet の決まりを、ここで確認の画面にしている。
-  bypassPermissions モードや auto モードでこの確認が必ず出るかは、公式の文書に書かれておらず確かめていない。
+  画面には、書き換えなら、消えるコミットと代わりに入るコミットの一覧 (各 10 件まで) と、期待値が手元の `origin/main` と
+  違うときの注意を出す。削除なら、ほかのリモート追跡ブランチから辿れなくなるコミットの一覧 (10 件まで) を出す。
+  この確認は、auto モードでも出る ([公式の文書](https://code.claude.com/docs/en/hooks#pretooluse-ask-decisions-in-auto-mode)に、
+  分類器は判断せずに確認へ回すとある)。bypassPermissions モードでも出る (公式の文書に明記は無く、v2.1.310 と v2.1.358 で
+  確かめた)。答える人がいない `claude -p` では、確認の代わりに拒否される (公式の文書)。
+- **既定ブランチの書き換えには期待値が要る**: 通すのは `--force-with-lease=main:<SHA>` のように、期待値を SHA (7 桁以上) で書いたものだけ。
+  期待値の無い `--force-with-lease` と `--force-with-lease=main`、名前で書いた `--force-with-lease=main:origin/main` などは止める。
+  期待値が無いと push の時点の `origin/main` と比べるので、直前の fetch (IDE のバックグラウンド fetch を含む) で
+  取り込んだ、誰も見ていないコミットまで消してしまう (git-push の文書の `--force-with-lease` の注意)。
+  作業ブランチへの `--force-with-lease` は、期待値が無くても通す。
+  送り先のブランチが分からない書き換えと削除 (detached HEAD での `git push --force-with-lease origin HEAD`、`:` だけの refspec) も止める。
 - **push 先の所有者**: pre-push は所有者が noxitro でない push 先を検査しない (`enabled.sh`)。そのため、origin が
   noxitro のリポジトリから、ほかの所有者の URL やリモート (`git push https://github.com/someone/x.git`、`git push fork`) へ
   push するものは止める。検査してよい push 先なら、人がそのリポジトリで `git config nox.hooks true` にする。
