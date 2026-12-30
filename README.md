@@ -513,7 +513,7 @@ python3 $T/scripts/file-format/strip-bom.py <パス>...                     # �
 `python-paths` で指定したパスの ruff (構文エラーと未定義名だけ) を走らせる。
 版を上げるときは、ファイル先頭の `env` の版と SHA256 だけを直す (SHA256 は actionlint のリリースの checksums.txt から写す)。
 
-リポジトリに入っているシェルスクリプト (`*.sh`・`*.bash` と、拡張子が無く先頭行が sh / bash の shebang のもの) には
+リポジトリに入っているシェルスクリプト (`*.sh`・`*.bash` と、拡張子が無く先頭行が sh / bash / dash / ksh の shebang のもの) には
 shellcheck も走らせる (warning 以上だけ。info と style は出さない)。呼び出し側の `shellcheck` で動きを選ぶ。
 
 | `shellcheck` | 動き |
@@ -522,8 +522,11 @@ shellcheck も走らせる (warning 以上だけ。info と style は出さな�
 | `error` | 指摘があれば失敗させる。指摘を直し終えたリポジトリで使う |
 | `off` | 走らせない |
 
-- 特定の指摘を外すときは、その行に `# shellcheck disable=SC2086` と理由を書くか、リポジトリに `.shellcheckrc` を置く。
-- shellcheck が途中で失敗して検査できなかったときは、`warn` なら警告を出し、`error` なら失敗させる。
+- 注釈は 1 回に 10 件までしか出ない。全件の場所はジョブのログに、100 件までは概要にも出す。
+- 特定の指摘を外すときは、そのコマンドの前の行に `# shellcheck disable=SC2088  # 理由` と書く (同じ行の後ろに書いても効かない)
+  か、リポジトリに `.shellcheckrc` を置く。
+- 検査できなかったとき (shellcheck が途中で落ちた・時間内に終わらなかったなど) は、`warn` なら警告を出し、`error` なら失敗させる。
+  1 ファイルずつ検査し直すので、検査できなかったファイルの名前が分かり、ほかのファイルの指摘も出る。
 - shellcheck は ubuntu-latest に入っているものを使い、版は固定しない (警告だけの既定では、版が上がって指摘が増えても CI は落ちない)。
 - 雛形は `.github/**` に加えて `**.sh`・`**.bash` の変更でも走る。拡張子の無いスクリプトだけを変えたときは走らないので、
   そのときは Actions の画面から手動で走らせる (`workflow_dispatch`)。

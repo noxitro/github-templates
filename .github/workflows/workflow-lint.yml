@@ -3,8 +3,8 @@
 #
 # actionlint: 式の型・未定義の入力や出力・run: の中のシェル (shellcheck) の誤りを拾う。
 # ruff     : ワークフローから呼ぶ Python スクリプトの構文エラーと未定義名だけを見る (python-paths)。
-# shellcheck: リポジトリに入っているシェルスクリプト (*.sh・*.bash と、拡張子が無く先頭行が sh / bash の
-#            shebang のもの) を見る。既定は警告だけで失敗させない (shellcheck)。
+# shellcheck: リポジトリに入っているシェルスクリプト (*.sh・*.bash と、拡張子が無く先頭行が sh / bash / dash /
+#            ksh の shebang のもの) を見る。既定は警告だけで失敗させない (shellcheck)。
 #            リポジトリに .shellcheckrc があれば shellcheck がそれを読む。
 #
 # actionlint と ruff の版を上げるときは、下の env の版と SHA256 を直す
@@ -81,62 +81,115 @@ jobs:
 
       # 既定 (warn) では見つかっても失敗させない。既存のスクリプトにいきなり CI を落とさせないため。
       # 直し終えたリポジトリは呼び出し側で shellcheck: error にする。
+      # 動きは tests/workflow-lint-shellcheck.sh で確かめる (-I は、標準のもの以外を import しないため)。
       - name: shellcheck
         if: inputs.shellcheck != 'off'
-        shell: bash
+        shell: python3 -I {0}
         env:
           MODE: ${{ inputs.shellcheck }}
         run: |
-          set -euo pipefail
-          case "$MODE" in
-            warn) level=warning ;;
-            error) level=error ;;
-            *) echo "::error::shellcheck の値は warn / error / off のどれか (いま: $MODE)"; exit 1 ;;
-          esac
-          if ! command -v shellcheck >/dev/null; then
-            echo "::warning::shellcheck が無いので、シェルスクリプトは検査しない"
-            exit 0
-          fi
-          files=()
-          while IFS= read -r -d '' f; do
-            [ -f "$f" ] || continue   # サブモジュールや消したファイル
-            case "${f##*/}" in
-              *.sh|*.bash) files+=("$f") ;;
-              *.*) ;;   # ほかの拡張子は見ない
-              *) head -n 1 -- "$f" 2>/dev/null | grep -qE '^#!.*[/ ](ba|da|k)?sh([[:space:]]|$)' && files+=("$f") ;;
-            esac
-          done < <(git ls-files -z)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "検査するシェルスクリプトが無い"
-            exit 0
-          fi
-          echo "検査対象: ${#files[@]} 件"
-          # -S warning: info と style は出さない。注釈は gcc 形式から GitHub の形に直す
-          # (% は注釈の中で特別な意味を持つので先に %25 にする)。
-          rc=0
-          out=$(shellcheck -S warning -f gcc -- "${files[@]}") || rc=$?
-          # 0 は指摘なし、1 は指摘あり。ほかは検査が最後まで終わっていないので、「指摘なし」と取り違えない。
-          if [ "$rc" -gt 1 ]; then
-            [ -z "$out" ] || printf '%s\n' "$out"
-            echo "::${level}::shellcheck が終了コード ${rc} で終わった。検査できていないファイルがある (理由はジョブのログにある)"
-            [ "$MODE" = "warn" ] || exit 1
-            exit 0
-          fi
-          if [ -z "$out" ]; then
-            echo "指摘なし"
-            exit 0
-          fi
-          printf '%s\n' "$out" | sed -E \
-            -e 's/%/%25/g' \
-            -e "s/^(.+):([0-9]+):([0-9]+): [a-z]+: (.*)$/::${level} file=\1,line=\2,col=\3::\4/"
-          n=$(printf '%s\n' "$out" | grep -c .)
-          {
-            echo "### shellcheck: ${n} 件"
-            echo
-            echo "注釈は最初の 10 件までしか PR に出ない。全件はジョブのログにある。"
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$MODE" = "error" ]; then
-            echo "::error::shellcheck の指摘が ${n} 件ある"
-            exit 1
-          fi
-          echo "::notice::shellcheck の指摘が ${n} 件ある (shellcheck: warn なので失敗させない)"
+          import json, os, re, secrets, subprocess, sys, time
+
+          sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+          MODE = os.environ["MODE"]
+          LEVEL = {"warn": "warning", "error": "error"}.get(MODE)
+          DEADLINE = time.monotonic() + 300   # ジョブの制限 (10 分) に当たると warn でも失敗するので、先に切り上げる
+          log = []
+
+          # ファイル名も shellcheck の出力も、呼び出し側のリポジトリの中身で決まる。ワークフローコマンドとして
+          # 読まれないように、注釈に入れるときは区切りの文字を置き換え、そのまま出すときは stop-commands で囲む。
+          def text(s):
+              return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          def prop(s):
+              return text(s).replace(":", "%3A").replace(",", "%2C")
+
+          def show(lines):
+              token = secrets.token_hex(16)
+              print(f"::stop-commands::{token}", *lines, f"::{token}::", sep="\n")
+
+          # 検査できなかったことを必ず伝える (「指摘なし」と取り違えない)
+          def give_up(why):
+              print(f"::{LEVEL}::{text(why)}")
+              sys.exit(MODE == "error")
+
+          # 指摘の一覧。最後まで終わらなければ None。異常終了したときの終了コードは「指摘あり」と同じ 1 なので、
+          # 最後まで終わったときだけ出る json1 の出力で見分ける。-S warning: info と style は出さない。
+          def shellcheck(paths):
+              try:
+                  p = subprocess.run(
+                      ["shellcheck", "-S", "warning", "-f", "json1", "--", *("./" + f for f in paths)],
+                      capture_output=True, encoding="utf-8", errors="replace", timeout=DEADLINE - time.monotonic())
+              except FileNotFoundError:
+                  give_up("shellcheck が無いので、シェルスクリプトを検査できない")
+              except subprocess.TimeoutExpired:
+                  log.append("shellcheck が時間内に終わらなかった")
+                  return None
+              log.extend(p.stderr.splitlines())
+              try:
+                  return json.loads(p.stdout)["comments"] if p.returncode in (0, 1) else None
+              except ValueError:
+                  return None
+
+          if LEVEL is None:
+              print(f"::error::shellcheck の値は warn / error / off のどれか (いま: {text(MODE)})")
+              sys.exit(1)
+
+          ls = subprocess.run(["git", "ls-files", "-z"], stdout=subprocess.PIPE)
+          if ls.returncode != 0:
+              give_up("git ls-files が失敗したので、シェルスクリプトを検査できない")
+          files = []
+          for f in map(os.fsdecode, ls.stdout.split(b"\0")):
+              if not os.path.isfile(f):   # サブモジュールや消したファイル
+                  continue
+              name = f.rpartition("/")[2]
+              if name.endswith((".sh", ".bash")):
+                  files.append(f)
+              elif "." not in name[1:]:   # ほかの拡張子は見ない (.profile のような名前は拡張子なしとみなす)
+                  with open(f, "rb") as fh:
+                      if re.match(rb"#!.*[/ ](ba|da|k)?sh(\s|$)", fh.readline(1024)):
+                          files.append(f)
+          if not files:
+              print("検査するシェルスクリプトが無い")
+              sys.exit()
+          print(f"検査対象: {len(files)} 件")
+
+          found, failed = shellcheck(files), []
+          if found is None:
+              log.append("まとめて検査すると最後まで終わらなかったので、1 つずつ検査し直す")
+              found = []
+              for f in files:
+                  one = shellcheck([f])
+                  if one is None:
+                      failed.append(f)
+                      log.append(f"検査できなかった: {f}")
+                  else:
+                      found += one
+          for c in found:
+              c["file"] = c["file"].removeprefix("./")
+          found.sort(key=lambda c: (c["level"] != "error", c["file"], c["line"], c["column"]))
+          lines = ["{file}:{line}:{column}: {level}: {message} [SC{code}]".format(**c) for c in found]
+          if log or lines:
+              show(log + lines)
+
+          # 注釈は 1 つの手順で種類ごとに 10 件までしか出ない。大事なものから出し、全件は上のログに残す
+          if failed:
+              print(f"::{LEVEL}::shellcheck が最後まで終わらず、{len(failed)} 件のファイルを検査できなかった"
+                    f" (理由はジョブのログにある): {text(', '.join(failed[:5]))}{' ほか' * (len(failed) > 5)}")
+          if not found:
+              print("検査できたファイルに指摘なし" if failed else "指摘なし")
+          elif MODE == "error":
+              print(f"::error::shellcheck の指摘が {len(found)} 件ある")
+          else:
+              print(f"::notice::shellcheck の指摘が {len(found)} 件ある (shellcheck: warn なので失敗させない)")
+          for c in found[:10]:
+              print(f"::{LEVEL} file={prop(c['file'])},line={c['line']},col={c['column']}::{text(c['message'])} [SC{c['code']}]")
+
+          if found or failed:
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8", errors="replace") as f:
+                  title = f"### shellcheck: {len(found)} 件" + f" (検査できなかったファイル {len(failed)} 件)" * bool(failed)
+                  # 字下げでコードとして出す (名前や文の中の記号を Markdown として読ませない)
+                  code = ["    " + re.sub(r"[\r\n]", " ", s) for s in lines[:100]]
+                  rest = [f"\nほかの {len(lines) - 100} 件は、ジョブのログにある。"] * (len(lines) > 100)
+                  print(title, "", *code, *rest, sep="\n", file=f)
+          sys.exit(MODE == "error" and bool(found or failed))
