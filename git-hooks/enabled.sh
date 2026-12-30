@@ -23,6 +23,8 @@ nox_hooks_enabled() {
   # 末尾の <owner>/<repo> は同じ形なので同じ判定で拾える。
   url=${1:-$(git remote get-url origin 2>/dev/null || true)}
   printf '%s\n' "$url" | grep -qiE "[:/]${NOX_HOOKS_OWNER}/[^/]+/?$"
+  # grep の 1 だけが「当てはまらない」。メモリ不足などで grep を動かせなかったときに、検査を飛ばさない。
+  [ $? -ne 1 ]
 }
 
 # remote の URL (省略時は origin) から <owner>/<repo> を取り出す。末尾の .git と / は落とす。

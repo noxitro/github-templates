@@ -17,6 +17,10 @@
 # MCP の owner と repo、どれも無ければ作業ディレクトリ (同じコマンドの中の cd を反映する) の origin。
 # 宛先が非公開リポジトリなら見ない。
 #
+# もう 1 つ、リポジトリを公開に切り替える gh (repo edit --visibility public と、api での同じ変更) を、共通の雛形が
+# 既定ブランチに入っていなければ止める (git-hooks/require-templates.sh)。切り替えた時点で履歴がすべて公開され、
+# push を通らないので pre-push では止められない。
+#
 # 事故を防ぐためのもので、わざと抜けようとするエージェントへの境界ではない (前のコマンドで変数に入れた本文、
 # パイプで渡した本文、同じコマンドの中でプログラムが書き出す本文のファイル、スクリプトの中の gh は見ていない)。
 import json
@@ -376,6 +380,32 @@ def target_of(group, action, rest, env_repo, wd):
     return private_repos.slug_of(env_repo) if env_repo else origin_slug(wd)
 
 
+def goes_public(group, action, rest):
+    """リポジトリを公開に切り替える gh か。"""
+    if group == "repo" and action == "edit":
+        return any(v.lower() == "public" for v in opt_values(rest, ["--visibility"]))
+    if group == "api":
+        pos = positionals(rest)
+        fields = {v.replace(" ", "").lower() for v in opt_values(rest, ["-f", "-F", "--field", "--raw-field"])}
+        return bool(pos and re.match(r"^/?repos/[^/]+/[^/?]+/?$", pos[0][1]) and
+                    fields & {"visibility=public", "private=false"})
+    return False
+
+
+def require_templates(slug):
+    """公開に切り替えるリポジトリに、共通の雛形が入っていなければ止める。"""
+    if not slug:
+        deny("公開に切り替えるリポジトリが分からず、共通の雛形が入っているかを確かめられない。<owner>/<repo> を書いて実行する。")
+    script = pathlib.Path(__file__).resolve().parent.parent / "git-hooks" / "require-templates.sh"
+    try:
+        r = subprocess.run(["sh", script.as_posix(), "--before-public", slug], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=12)
+    except (OSError, subprocess.SubprocessError) as e:
+        deny(f"公開に切り替える前の雛形の確認を実行できない: {e}")
+    if r.returncode != 0:
+        deny(r.stderr.strip() or "公開に切り替える前の雛形の確認に失敗した。")
+
+
 def check_bash(cmd, ps, wd):
     """(宛先, 文章) のリスト。文章はコマンドの全文と、渡した本文のファイル。"""
     lx = lex(cmd, ps)
@@ -438,6 +468,8 @@ def check_bash(cmd, ps, wd):
         target = target_of(group, action, rest, env_repo, wd)
         if target is None:
             continue
+        if goes_public(group, action, rest):
+            require_templates(target)
         targets.append(target)
         files += [(f, wd) for f in body_files(group, action, rest)]
     if not targets:

@@ -111,6 +111,9 @@ jobs:
       - name: private-repos
         shell: bash
         run: bash tests/private-repos.sh
+      - name: require-templates
+        shell: bash
+        run: bash tests/require-templates.sh
       - name: Install gitleaks for pre-push test
         shell: bash
         run: |
