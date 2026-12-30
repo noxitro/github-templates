@@ -13,10 +13,11 @@
 #       ほかのコマンドとの組み合わせ (&&・;・| など) は止める。そのうえで、このリポジトリの実効の
 #       core.hooksPath が共通のフックを指していること、nox.hooks が false でないことを確かめる
 #       (フックを入れていない新しい端末や、SessionStart が失敗したクラウドのセッションで止まる)。
+#       既定ブランチ (push 先の refs/remotes/<remote>/HEAD と main / master) の書き換え
+#       (--force-with-lease=main:<SHA>) か削除 (--delete、:main) になるものは、消えるコミットの一覧を添えて
+#       Claude Code にユーザーへの確認を求める (permissionDecision: ask)。ユーザーがその都度許可したときだけ
+#       実行させるため (AGENTS.snippet.md)。期待値を SHA で書いていない既定ブランチの書き換えは止める。
 #   git send-pack / git lfs push / gh api での contents・git の書き込み : 常に止める (git のフックを通らない)。
-#       そのうえで、既定ブランチ (push 先の refs/remotes/<remote>/HEAD と main / master) の書き換え
-#       (--force-with-lease) か削除 (--delete、:main) になるものは、Claude Code にユーザーへの確認を求める
-#       (permissionDecision: ask)。ユーザーがその都度許可したときだけ実行させるため (AGENTS.snippet.md)。
 #   gh repo create --push・git subtree push : 内部で git push するので、単独の 1 行であることと、
 #       フックが入った環境かを確かめる。
 #   push 先の所有者 : pre-push は所有者が OWNER でない push 先を検査しない (enabled.sh)。このリポジトリ (origin) が
@@ -41,7 +42,16 @@ deny() {
   exit 2
 }
 
-input=$(cat)
+# メモリ不足などでフックの中のコマンドを起動できないと、読んだ値が空になる。空を「関係しない入力」や「設定が無い」と
+# 読むと検査を飛ばしてしまうので、起動に失敗したと分かるときはここで止める。
+retry() {
+  echo "push-guard: フックの中のコマンドを動かせず、$1を読めなかった (メモリ不足など)。" >&2
+  echo "  少し待ってから、同じ操作をもう一度行う。続くようならユーザーに伝える。" >&2
+  exit 2
+}
+
+# Claude Code は必ず JSON を渡す。空なのは、この cat か入口の cat が失敗したとき。
+if ! input=$(cat) || [ -z "$input" ]; then retry "入力"; fi
 
 py=''
 find_py() {
@@ -81,20 +91,19 @@ find_py || deny "Python が無く、入力を読めないので push かどう�
 
 # 判定の本体は隣の push-guard.py (引用符の扱いや区切りの分割を sh で書くと誤りやすいため)。入力は標準入力で渡す。
 result=$(printf '%s' "$input" | "$py" "$(dirname "$0")/push-guard.py" 2>&1) || deny "入力を読めなかった: $result"
-verdict=$(printf '%s\n' "$result" | head -1)
-rest=$(printf '%s\n' "$result" | tail -n +2)
-case "$verdict" in
+# 1 行目が判定。check の 2 行目が作業ディレクトリ、3 行目が種類 (push / subtree / gh)、4 行目が push 先の指定
+# (リモートを書かない push では、git が選ぶ既定のリモート。空になるのは、gh で所有者を書いていないときだけ)。
+# 5 行目は、既定ブランチの書き換えか削除になる push でユーザーに確認を求める JSON。下の検査を通ったら出す。
+# 行に分けるのに sed などを起動しない (起動に失敗すると 5 行目が空になり、確認を出さずに通してしまう)。
+{ IFS= read -r verdict; IFS= read -r wd; IFS= read -r kind; IFS= read -r target; IFS= read -r ask; } <<EOF
+$result
+EOF
+case "${verdict:-}" in
   allow) exit 0 ;;
-  deny) deny "$rest" ;;
+  deny) deny "${result#*$'\n'}" ;;
   check) ;;
   *) deny "判定できなかった: $result" ;;
 esac
-# check の 2 行目が作業ディレクトリ、3 行目が種類 (push / subtree / gh)、4 行目が push 先の指定 (空なら既定)。
-# 5 行目は、既定ブランチの書き換えか削除になる push でユーザーに確認を求める JSON。下の検査を通ったら出す。
-wd=$(printf '%s\n' "$result" | sed -n 2p)
-kind=$(printf '%s\n' "$result" | sed -n 3p)
-target=$(printf '%s\n' "$result" | sed -n 4p)
-ask=$(printf '%s\n' "$result" | sed -n 5p)
 
 # 以下の判定は git 自身に読ませる。このフックはエージェントのコマンドと同じ環境変数で動くので、
 # GIT_CONFIG_COUNT / GIT_CONFIG_GLOBAL などで設定を変えていても、push のときと同じ実効値が見える
@@ -103,30 +112,32 @@ cd "${wd:-.}" 2>/dev/null || deny "作業ディレクトリ ${wd:-} に入れな
 
 # push 先の所有者を、pre-push (enabled.sh) と同じ形で見る。
 # クラウドのセッションの origin (http://.../git/<owner>/<repo>) も同じ形で拾える。
+# grep は使わない (起動に失敗すると、noxitro のものでないと読んでしまう)。
 OWNER=noxitro
-owned() { printf '%s\n' "$1" | grep -qiE "[:/]${OWNER}/[^/]+/?$"; }
-
-# push 先の URL (pushurl が複数あれば 1 行ずつ)。リモート名でなければ URL として読み、insteadOf を展開する。
-push_urls() {
-  r=$1
-  if [ -z "$r" ]; then
-    # git と同じ順: pushRemote、remote.pushDefault、branch.<b>.remote、リモートが 1 つだけならそれ、なければ origin。
-    br=$(git symbolic-ref -q --short HEAD 2>/dev/null || true)
-    remotes=$(git remote 2>/dev/null || true)
-    r=$({ [ -n "$br" ] && git config "branch.$br.pushRemote"; } || git config remote.pushDefault ||
-      { [ -n "$br" ] && git config "branch.$br.remote"; } ||
-      { case "$remotes" in '' | *$'\n'*) false ;; *) printf '%s\n' "$remotes" ;; esac; } || echo origin)
-  fi
-  git remote get-url --push --all "$r" 2>/dev/null || git ls-remote --get-url "$r" 2>/dev/null || printf '%s\n' "$r"
+owned() {
+  local re="[:/]${OWNER}/[^/]+/?\$" r=1
+  shopt -s nocasematch
+  if [[ $1 =~ $re ]]; then r=0; fi
+  shopt -u nocasematch
+  return "$r"
 }
 
-flag=$(git config --bool nox.hooks 2>/dev/null || true)
+# push 先の URL (pushurl が複数あれば 1 行ずつ)。リモート名でなければ URL として読み、insteadOf を展開する。
+# 終了コードの 2 と 128 は、その名前のリモートが無いという git の答え。ほかの失敗は、URL とみなさずに 1 を返す。
+push_urls() {
+  git remote get-url --push --all "$1" 2>/dev/null && return
+  case $? in 2 | 128) git ls-remote --get-url "$1" 2>/dev/null ;; *) return 1 ;; esac
+}
+
+# 1 は値が無い、128 は値が真偽でないという git の答え。
+flag=$(git config --bool nox.hooks 2>/dev/null)
+case $? in 0 | 1 | 128) ;; *) retry "nox.hooks の設定" ;; esac
 if [ "$kind" = gh ] && [ -z "$target" ]; then
   # gh repo create <name> は、gh でログインしているアカウントに作る (所有者はここでは分からないので、検査される側として扱う)。
   urls=''
   target_owned=true
 else
-  if [ "$kind" = gh ]; then urls="https://github.com/$target"; else urls=$(push_urls "$target"); fi
+  if [ "$kind" = gh ]; then urls="https://github.com/$target"; else urls=$(push_urls "$target") || retry "push 先の URL "; fi
   target_owned=true
   while IFS= read -r u; do
     owned "$u" || target_owned=false
@@ -155,6 +166,6 @@ case "$hp" in '~/'*) hp="${HOME:-}${hp#\~}" ;; esac
 for f in pre-push enabled.sh scan.sh; do
   [ -f "$hp/$f" ] || deny "core.hooksPath ($hp) が共通のフックを指していない ($f が無い)。"
 done
-[ "$(git config --bool nox.hooks 2>/dev/null)" != false ] || deny "このリポジトリは nox.hooks = false で、pre-push の検査が外れている。"
+[ "$flag" != false ] || deny "このリポジトリは nox.hooks = false で、pre-push の検査が外れている。"
 [ -z "$ask" ] || printf '%s\n' "$ask"
 exit 0

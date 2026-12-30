@@ -144,16 +144,27 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 `push-guard.sh` と `permissions.deny` は事故を防ぐためのもので、わざと抜けようとするエージェントへの境界ではない
 (たとえばスクリプトに書いてから実行する push、git の alias、変数に入れてから `eval` するコマンド、GraphQL でのコミットは見ていない)。
 
-- **push の形**: 単独の 1 行の `git push` で、オプションは `-u` / `--set-upstream` / `--force-with-lease[=<ref>]` / `--delete` / `-d` /
+- **push の形**: 単独の 1 行の `git push` で、オプションは `-u` / `--set-upstream` / `--force-with-lease[=<ref>[:<SHA>]]` / `--delete` / `-d` /
   `--tags` / `--follow-tags` だけ (ブランチとの順番は問わない。`git push origin --delete work/old` も通る)。
   `git add ... && git commit ... && git push` のようにつなげたもの、コメントを付けたもの、`2>/dev/null` などは止めるので、push だけを別に実行する。
   `--force` / `-f` と、同じ意味になる `+` で始まる refspec (`git push origin +main`) も止める。
   `gh repo create --push` と `git subtree push` も、前に代入や `cd` を置かず単独の 1 行で実行する。
 - **既定ブランチの書き換えと削除は確認を求める**: 上の形のうち、既定ブランチ (push 先の `refs/remotes/<remote>/HEAD` と、
-  `main` / `master`) への `--force-with-lease` と、`--delete` / `-d` / `:main` での削除は、Claude Code にユーザーへの確認を求める
+  `main` / `master`) の書き換えと、`--delete` / `-d` / `:main` での削除は、Claude Code にユーザーへの確認を求める
   (PreToolUse の `permissionDecision: "ask"`)。ルールセットは管理者 (= ユーザーの身元で動く AI) には効かないので、
   「ユーザーがその都度許可したときだけ」という AGENTS.snippet の決まりを、ここで確認の画面にしている。
-  bypassPermissions モードや auto モードでこの確認が必ず出るかは、公式の文書に書かれておらず確かめていない。
+  画面には、書き換えなら、消えるコミットと代わりに入るコミットの一覧 (各 10 件まで) と、期待値が手元の `origin/main` と
+  違うときの注意を出す。削除なら、ほかのリモート追跡ブランチから辿れなくなるコミットの一覧 (10 件まで) を出す。
+  この確認は、auto モードでも出る ([公式の文書](https://code.claude.com/docs/en/hooks#pretooluse-ask-decisions-in-auto-mode)に、
+  分類器は判断せずに確認へ回すとある)。bypassPermissions モードでも出る (公式の文書に明記は無く、v2.1.310 と v2.1.358 で
+  確かめた)。答える人がいない `claude -p` では、確認の代わりに拒否される (公式の文書)。
+- **既定ブランチの書き換えには期待値が要る**: 通すのは `--force-with-lease=main:<SHA>` のように、期待値を SHA (7 桁以上) で書いたものだけ。
+  期待値の無い `--force-with-lease` と `--force-with-lease=main`、名前で書いた `--force-with-lease=main:origin/main` などは止める。
+  期待値が無いと push の時点の `origin/main` と比べるので、直前の fetch (IDE のバックグラウンド fetch を含む) で
+  取り込んだ、誰も見ていないコミットまで消してしまう (git-push の文書の `--force-with-lease` の注意)。
+  作業ブランチへの `--force-with-lease` は、期待値が無くても通す。ただし `push.default` が `upstream` で、上流が既定ブランチなら、
+  `git push --force-with-lease` と `git push --force-with-lease origin work/x` は既定ブランチの書き換えになるので止める。
+  送り先のブランチが分からない書き換えと削除 (detached HEAD での `git push --force-with-lease origin HEAD`、`:` だけの refspec) も止める。
 - **push 先の所有者**: pre-push は所有者が noxitro でない push 先を検査しない (`enabled.sh`)。そのため、origin が
   noxitro のリポジトリから、ほかの所有者の URL やリモート (`git push https://github.com/someone/x.git`、`git push fork`) へ
   push するものは止める。検査してよい push 先なら、人がそのリポジトリで `git config nox.hooks true` にする。
@@ -174,6 +185,11 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
   (サーバー名が ID になっている GitHub の接続では、この 2 つは止まらない)。
 - Bash・PowerShell・MCP のすべての呼び出しで走るが、push などの語も `gh ` も含まない Bash・PowerShell の入力は Python を起動せずに抜ける。
 - Python (`python3` か `python`。pre-push と同じ) が無い環境では、push に関係しうる入力をすべて止める (判定できないまま通さない)。
+- フックの中のコマンドを動かせなかったとき (メモリ不足など) も、「関係しない入力」や「設定が無い」とは読まずに止める。
+  入力や `core.hooksPath` を読めなかったときは push かどうかを確かめられないので、ほかのコマンドも止まる。少し待ってから、同じ操作をもう一度行う。
+  ただし、Python を動かせなかったときは、`gh` などで GitHub に書く文章の検査 (`name-guard.py`) をせずに通す (push は止める)。
+  前の雛形の入口のままのリポジトリでは、入口が入力と `core.hooksPath` を続けて読めないと、push でも通す
+  (`apply-templates.sh` で入口を入れ替えると止まるようになる)。
 - `permissions.deny` は core.hooksPath と nox.hooks を書き換える `git config` (`--unset` を含む) を止める (読むのは止めない)。
   共有の clone (`~/.config/nox/`) をファイル編集のツールで書き換えるのも止める (`Edit(...)` の規則。Write も含む。Bash 経由の書き換えは止まらない)。
 - **入口と本体**: 各リポジトリの `.claude/hooks/push-guard.sh` は入口だけで、判定の本体はこのリポジトリの `claude-hooks/` にある。
