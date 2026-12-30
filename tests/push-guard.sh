@@ -231,6 +231,11 @@ RUN_PATH="$T/nocmd:$PATH" run ask Bash "git push --force-with-lease=main:$L orig
 mkdir -p "$T/nocat"
 printf '#!/bin/sh\nexit 127\n' > "$T/nocat/cat"; chmod +x "$T/nocat/cat"
 RUN_PATH="$T/nocat:$PATH" run deny Bash "git push origin :main"
+# 入口で git も続けて起動に失敗したときや、git だけが失敗したときも、共通のフックが無いとみなして通さない
+mkdir -p "$T/deadgit"
+cp "$T/nocat/cat" "$T/deadgit/git"
+RUN_PATH="$T/nocat:$T/deadgit:$PATH" run deny Bash "git push origin :main"
+RUN_PATH="$T/deadgit:$PATH" run deny Bash "gh pr create --title x --body y"
 # 確認を求める push でも、フックが入っていなければ止める
 git -C "$T" config core.hooksPath "$T/nowhere"; run deny Bash "git push --force-with-lease=main:$L origin main"
 git -C "$T" config core.hooksPath "$HOOKS"
@@ -437,6 +442,13 @@ run deny Bash "git push origin x"
 run deny mcp__github__push_files ""
 run allow Bash "git status"
 run allow Bash "git clone https://github.com/noxitro/github-templates"
+# 入力を読む cat が起動に失敗したときは、push に関係しない入力とみなして通さない
+RUN_PATH="$T/nocat:$PATH" run deny Bash "git push origin x"
+# git の入っていない環境でも、push に関係しうる入力だけを止める (PATH に bash と cat だけを置いて試す)
+mkdir -p "$T/nogitbin"
+for t in bash cat; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(type -P "$t")" > "$T/nogitbin/$t"; chmod +x "$T/nogitbin/$t"; done
+RUN_PATH="$T/nogitbin" run deny Bash "git push origin x"
+RUN_PATH="$T/nogitbin" run allow Bash "apt-get install -y git"
 # core.hooksPath はあるが、隣に claude-hooks/ が無い (github-templates が古い)
 V="$T/old-templates"
 git init -q "$V"
@@ -455,6 +467,8 @@ git -C "$W" config core.hooksPath vendor/git-hooks
 RUN_DIR=$W
 run allow Bash "git push origin x"
 run deny Bash "git push --no-verify origin x"
+# 最上位を調べる git が起動に失敗しても、本体が無いとみなして通さない
+FAIL_GIT="rev-parse --show-toplevel" RUN_PATH="$T/failgit:$PATH" run deny Bash "gh pr create --title x --body y"
 # フックの作業ディレクトリが git の外のときは、global の core.hooksPath (~ 始まり) から本体を探す
 mkdir -p "$T/home/gt" "$T/outside"
 cp -R "$ROOT/git-hooks" "$ROOT/claude-hooks" "$T/home/gt/"

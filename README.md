@@ -185,9 +185,10 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 - Bash・PowerShell・MCP のすべての呼び出しで走るが、push などの語も `gh ` も含まない Bash・PowerShell の入力は Python を起動せずに抜ける。
 - Python (`python3` か `python`。pre-push と同じ) が無い環境では、push に関係しうる入力をすべて止める (判定できないまま通さない)。
 - フックの中のコマンドを動かせなかったとき (メモリ不足など) も、「関係しない入力」や「設定が無い」とは読まずに止める。
-  入力を読めなかったときは push かどうかも分からないので、ほかのコマンドも止まる。少し待ってから、同じ操作をもう一度行う。
-  ただし、入口が入力と `core.hooksPath` を続けて読めなかったときは、共通のフックが無い環境での push 以外の入力とみなして通す。
-  Python を動かせなかったときは、`gh` などで GitHub に書く文章の検査 (`name-guard.py`) をせずに通す (push は止める)。
+  入力や `core.hooksPath` を読めなかったときは push かどうかを確かめられないので、ほかのコマンドも止まる。少し待ってから、同じ操作をもう一度行う。
+  ただし、Python を動かせなかったときは、`gh` などで GitHub に書く文章の検査 (`name-guard.py`) をせずに通す (push は止める)。
+  前の雛形の入口のままのリポジトリでは、入口が入力と `core.hooksPath` を続けて読めないと、push でも通す
+  (`apply-templates.sh` で入口を入れ替えると止まるようになる)。
 - `permissions.deny` は core.hooksPath と nox.hooks を書き換える `git config` (`--unset` を含む) を止める (読むのは止めない)。
   共有の clone (`~/.config/nox/`) をファイル編集のツールで書き換えるのも止める (`Edit(...)` の規則。Write も含む。Bash 経由の書き換えは止まらない)。
 - **入口と本体**: 各リポジトリの `.claude/hooks/push-guard.sh` は入口だけで、判定の本体はこのリポジトリの `claude-hooks/` にある。
