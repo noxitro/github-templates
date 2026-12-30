@@ -287,13 +287,29 @@ def gh_api_writes(args):
     return method.upper() != "GET" if method else fields
 
 
+git_failed = False
+
+
 def git_out(*args):
+    """git の出力。値が無いか読めなければ空文字。git を動かせなかったときは、git_failed に残す (checked が止める)。"""
+    global git_failed
     # 件名やブランチ名は UTF-8。指定しないと、Windows の Python はシステムの文字コード (cp932 など) で読もうとして失敗する。
     try:
         r = subprocess.run(["git", "-C", cwd or ".", *args], capture_output=True, encoding="utf-8", errors="replace", timeout=10)
     except (OSError, subprocess.SubprocessError):
+        git_failed = True
         return ""
+    # 1・2・128 は、値が無い・読めないという git の答え。ほかは途中で落ちたとき (メモリ不足など)。
+    if r.returncode not in (0, 1, 2, 128):
+        git_failed = True
     return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def checked(*lines):
+    """check を返す。git を動かせなかったなら、既定ブランチや送り先を見落としているかもしれないので止める。"""
+    if git_failed:
+        out("deny", "git を動かせず、push の送り先を確かめられない (メモリ不足など)。少し待ってから、同じ操作をもう一度行う。")
+    out("check", cwd, *lines)
 
 
 def default_remote():
@@ -474,12 +490,12 @@ if pushing:
     if targets:
         reason = [line for t in targets for line in ask_lines(*t, dest)]
         reason.append("ユーザーがその都度許可したときだけ実行する (AGENTS.md の「ブランチと取り込み」)。")
-        out("check", cwd, "push", dest, json.dumps({"hookSpecificOutput": {
+        checked("push", dest, json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "ask",
             "permissionDecisionReason": "\n".join(reason),
         }}, ensure_ascii=False))
-    out("check", cwd, "push", dest)
+    checked("push", dest)
 if inner:
     # 内部で git push するものも、単独の 1 行で、前に代入や cd などを置かない。push-guard.sh が確かめるのは
     # このフックの環境と cwd の設定なので、実際に push するときの環境や場所とずれないようにする。
@@ -487,5 +503,5 @@ if inner:
     if len(inner) != 1 or len(segs) != 1 or inner[0][0] != 0:
         out("deny", f"内部で git push するコマンドは、単独の 1 行で実行する (前に代入や cd などを置かない): {cmd.strip()}")
     kind, dest = inner[0][1:]
-    out("check", cwd, kind, dest if dest or kind == "gh" else default_remote())
+    checked(kind, dest if dest or kind == "gh" else default_remote())
 out("allow")

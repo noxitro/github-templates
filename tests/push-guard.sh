@@ -200,12 +200,21 @@ git -C "$T" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
 run ask Bash "git push --force-with-lease=trunk:$L origin trunk"
 run deny Bash "git push --force-with-lease origin trunk"
 run allow Bash "git push --force-with-lease origin trunk-x"
+# 判定の本体 (Python) が git を動かせないときは、既定ブランチを見落としたまま通さない (git の無い PATH で Python を動かして試す)
+mkdir -p "$T/nogit"
+real=$("$PY" -c 'import sys; sys.stdout.write(sys.executable.replace("\\", "/"))')
+for t in python3 python; do printf '#!/bin/sh\nPATH=/nonexistent exec "%s" "$@"\n' "$real" > "$T/nogit/$t"; chmod +x "$T/nogit/$t"; done
+RUN_PATH="$T/nogit:$PATH" run deny Bash "git push --force-with-lease=trunk:$L origin trunk"
 git -C "$T" symbolic-ref --delete refs/remotes/origin/HEAD
 run allow Bash "git push --force-with-lease origin trunk"
 # 判定の結果を取り出すコマンドが起動に失敗しても、確認を出さずに通さない (失敗するだけのものを PATH の先頭に置いて試す)
 mkdir -p "$T/nocmd"
 for t in sed awk head tail cut; do printf '#!/bin/sh\nexit 127\n' > "$T/nocmd/$t"; chmod +x "$T/nocmd/$t"; done
 RUN_PATH="$T/nocmd:$PATH" run ask Bash "git push --force-with-lease=main:$L origin main"
+# 入力を読む cat が起動に失敗しても、関係しない入力とみなして通さない
+mkdir -p "$T/nocat"
+printf '#!/bin/sh\nexit 127\n' > "$T/nocat/cat"; chmod +x "$T/nocat/cat"
+RUN_PATH="$T/nocat:$PATH" run deny Bash "git push origin :main"
 # 確認を求める push でも、フックが入っていなければ止める
 git -C "$T" config core.hooksPath "$T/nowhere"; run deny Bash "git push --force-with-lease=main:$L origin main"
 git -C "$T" config core.hooksPath "$HOOKS"
@@ -311,7 +320,12 @@ git -C "$T" config core.hooksPath "$T/nowhere"; run deny Bash "git push origin x
 run deny Bash "gh repo create foo --public --source=. --push"; run deny Bash "git subtree push --prefix=x origin main"
 git -C "$T" config --unset core.hooksPath; GIT_CONFIG_GLOBAL=/dev/null run deny Bash "git push origin x"
 git -C "$T" config core.hooksPath "$HOOKS"
-git -C "$T" config nox.hooks false; run deny Bash "git push origin x"; git -C "$T" config --unset nox.hooks
+git -C "$T" config nox.hooks false; run deny Bash "git push origin x"
+# 設定を読む git が起動に失敗しても、設定が無いとみなして通さない (FAIL_GIT と同じ引数のときだけ失敗する git を置いて試す)
+mkdir -p "$T/failgit"
+printf '#!/bin/sh\n[ "$*" != "$FAIL_GIT" ] || exit 127\nexec "%s" "$@"\n' "$(type -P git)" > "$T/failgit/git"; chmod +x "$T/failgit/git"
+FAIL_GIT="config --bool nox.hooks" RUN_PATH="$T/failgit:$PATH" run deny Bash "git push origin x"
+git -C "$T" config --unset nox.hooks
 (
   n=${GIT_CONFIG_COUNT:-0}
   export "GIT_CONFIG_KEY_$n=core.hooksPath" "GIT_CONFIG_VALUE_$n=/dev/null" GIT_CONFIG_COUNT=$((n + 1))
@@ -327,6 +341,11 @@ for c in "git push https://github.com/someone-else/example.git HEAD:main" "git p
   run deny Bash "$c"
 done
 run allow Bash "git push https://github.com/noxitro/other.git work/x"
+run allow Bash "git push https://github.com/Noxitro/other.git/ work/x"
+# grep が起動に失敗しても、ほかの人のリポジトリとみなして通さない
+mkdir -p "$T/nogrep"
+printf '#!/bin/sh\nexit 127\n' > "$T/nogrep/grep"; chmod +x "$T/nogrep/grep"
+RUN_PATH="$T/nogrep:$PATH" run deny Bash "git push fork work/x"
 git -C "$T" config branch.work.pushRemote fork
 git -C "$T" checkout -q -b work 2>/dev/null || git -C "$T" switch -q -c work 2>/dev/null
 run deny Bash "git push"
@@ -353,6 +372,8 @@ git -C "$T" remote remove fork
 git -C "$T" remote set-url --add --push origin https://github.com/noxitro/example
 git -C "$T" remote set-url --add --push origin https://github.com/someone-else/mirror
 run deny Bash "git push origin work/x"; run deny Bash "git push"
+# pushurl を読む git が起動に失敗しても、fetch 用の URL を push 先とみなして通さない
+FAIL_GIT="remote get-url --push --all origin" RUN_PATH="$T/failgit:$PATH" run deny Bash "git push origin work/x"
 git -C "$T" config --unset-all remote.origin.pushurl
 # origin が無いリポジトリ: リモートが 1 つだけなら git push はそこへ行く。ほかの所有者への push は clone した人のものとして通さない
 git -C "$T" remote rename origin upstream
