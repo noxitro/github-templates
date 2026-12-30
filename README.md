@@ -139,7 +139,7 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 | 経路 | push の前の検査 | 扱い |
 |---|---|---|
 | 手元の git (`git push`、内部で git push する `gh pr create` など) | pre-push が走る | 共通のフックを入れておく (下の「手元で有効にする」) |
-| Claude Code (手元・web) | pre-push が走る | 雛形の `.claude/` を置く。`push-guard.sh` が、Bash と PowerShell のツールからの push のうち、フックの入っていない環境からのもの・`--no-verify`・決まった形でないもの・所有者の違う push 先へのものと、API での書き込みを止める。内部で git push する `gh repo create --push` と `git subtree push` も、単独の 1 行であることとフックの入った環境かを確かめる |
+| Claude Code (手元・web) | pre-push が走る | 雛形の `.claude/` を置く。`push-guard.sh` が、Bash と PowerShell のツールからの push のうち、フックの入っていない環境からのもの・`--no-verify`・決まった形でないもの・所有者の違う push 先へのものと、API での書き込みを止める。内部で git push する `gh repo create --push` と `git subtree push` も、単独の 1 行であることとフックの入った環境かを確かめる。デスクトップアプリの端末のツールで打つ push は、形によらず止める |
 | Claude (Actions、`claude-agent.yml`) | ランナーにフックが無く、action 自身の commit ではフックを切る | push させない (トークンの Contents を Read にし、git push も禁止) |
 | Copilot coding agent (クラウド) | フックが走るか確かめていない | 公開リポジトリには割り当てない |
 | ブラウザでの編集、Contents / Git Data API、`gh api`、MCP の GitHub ツール | 走らない | 使わない。エージェントからは `push-guard.sh` が止める |
@@ -185,6 +185,11 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
   二重引用符の中は、コマンド置換 (`$(...)` と `` `...` ``) の中だけをコマンドとして読み、地の文はメッセージとして扱う
   (`git commit -m "$(cat <<'EOF' ... EOF)"` の本文に push や `"` があっても止めない)。
   終わりの行が見つからないヒアドキュメントは、本文とみなさずに読む。PowerShell では `` ` `` を打ち消しの文字として扱う (`\` は普通の文字)。
+- **端末のツール**: Claude デスクトップアプリの端末パネルにコマンドを打つツール (`mcp__terminal__run_in_terminal`) では、`git push` と、
+  内部で git push する `gh repo create --push`・`git subtree push` を、形によらず止める。Bash か PowerShell のツールで打ち直させ、そちらで上の検査をする。
+  端末のタブには `settings.json` の `env` が渡らず (v20.3155.2 のアプリで確かめた)、使い回すタブは作業フォルダも分からないので、
+  フックで確かめた設定・場所と、実際に push するときのものがずれうるため。人が端末に自分で打つ push は止めない。
+  ツールの名前が `run_in_terminal` なら、どのサーバーのものでも同じに扱う。シェルは、Windows では PowerShell、ほかでは bash として読む。
 - **MCP**: `push_files` / `create_or_update_file` / `create_commit` / `commit_files` はどのサーバーのものでも止める。
   ほかのサーバーにもある名前の `delete_file` / `update_file` は、サーバー名に `github` を含むときだけ止める
   (サーバー名が ID になっている GitHub の接続では、この 2 つは止まらない)。

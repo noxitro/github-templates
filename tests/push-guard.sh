@@ -132,6 +132,28 @@ run deny mcp__github__delete_file ""
 run allow mcp__filesystem__delete_file ""
 run allow mcp__drive__update_file ""
 
+# 端末にコマンドを打つ MCP のツール: push は、Bash・PowerShell なら通る形も、確認を求める形も止める (Bash か PowerShell で打たせる)
+TERM_TOOL=mcp__terminal__run_in_terminal
+for c in "git push origin work/x" "git push" "git push --force origin main" "git push --no-verify origin work/x" \
+         "git push --delete origin main" "git push --force-with-lease=main:0123abc origin main" \
+         "git status; git push origin work/x" "git add . && git push" "& 'C:/Program Files/Git/cmd/git.exe' push origin x" \
+         "git -C ../other push origin x" 'pwsh -NoProfile -Command "git push"' \
+         "gh repo create foo --public --source=. --push" "git subtree push --prefix=x origin main" \
+         "git send-pack origin x" "git lfs push origin main" "gh api -X PUT repos/o/r/contents/a.txt -f message=m"; do
+  run deny "$TERM_TOOL" "$c"
+done
+run deny mcp__other__run_in_terminal "git push origin work/x"
+for c in "git status" "git stash push -m wip" "git log --grep=push" 'git commit -m "wip: before git push"' \
+         'gh pr create --title x --body "after git push run ci"' "gh api repos/o/r/contents/a.txt" \
+         "npm run dev" "./scripts/push-assets.ps1"; do
+  run allow "$TERM_TOOL" "$c"
+done
+# コマンドの無い端末のツールは止めない
+run allow mcp__terminal__read_terminal ""
+# 端末のシェルは、Windows では PowerShell (\ は普通の文字)、ほかでは bash など (\" は引用符を閉じない)。それに合わせて読む
+case "$("$PY" -c 'import sys; print(sys.platform)' | tr -d '\r')" in win32 | cygwin | msys) exp_ps=deny ;; *) exp_ps=allow ;; esac
+run "$exp_ps" "$TERM_TOOL" 'Set-Location "E:\repo\"; git push origin main; Write-Host "done"'
+
 # + で始まる refspec は --force と同じ。git lfs push と、シェルへパイプしたヒアドキュメントの中の push も止める
 run deny Bash "git push origin +main"
 run deny Bash "git push origin +HEAD:main"

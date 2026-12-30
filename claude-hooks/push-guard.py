@@ -22,18 +22,23 @@ def out(*lines):
     sys.exit(0)
 
 
+# 端末にコマンドを打つ MCP のツール (Claude デスクトップアプリの mcp__terminal__run_in_terminal)。コマンドは Bash・PowerShell と
+# 同じに読み、push は形によらず止める (理由は下の if term)。サーバー名は変わりうるので、ツールの名前だけで見る。
+term = tool.startswith("mcp__") and tool.split("__")[-1] == "run_in_terminal"
+
 # MCP: GitHub の API でファイルやコミットを直接書くツール。名前だけで GitHub のものと分かるものはどのサーバーでも止め、
 # ほかのサーバーにもありうる名前 (delete_file / update_file) は、サーバー名に github を含むときだけ止める。
-if tool.startswith("mcp__"):
+if tool.startswith("mcp__") and not term:
     parts = tool.split("__")
     server, name = (parts[1] if len(parts) > 2 else ""), parts[-1]
     if (re.search(r"push_files|create_or_update_file|create_commit|commit_files", name, re.I)
             or ("github" in server.lower() and re.search(r"delete_file|update_file", name, re.I))):
         out("deny", f"{tool} は GitHub の API でファイルやコミットを直接書くので、pre-push の検査を通らない。")
     out("allow")
-if tool not in ("Bash", "PowerShell"):
+if tool not in ("Bash", "PowerShell") and not term:
     out("allow")
-ps = tool == "PowerShell"
+# 端末のシェルは、Windows では PowerShell、ほかではログインシェル (bash や zsh)。
+ps = tool == "PowerShell" or (term and sys.platform in ("win32", "cygwin", "msys"))
 
 
 def base(word):
@@ -483,6 +488,10 @@ for seg in re.split(SEP, plain):
             repo = first_arg(rest[p + 1:], SUBTREE_WITH_ARG)[0] if verb == "push" else ""
             inner.append((k, "subtree", repo))
 
+if term and (pushing or inner):
+    # 端末のタブには Claude Code の環境変数 (settings.json の env など) が渡らず、使い回すタブは作業フォルダも分からない。
+    # このフックで確かめる設定・場所と、実際に push するときのものがずれうるので、確かめられるツールで打たせる。
+    out("deny", f"端末のタブで打つ push は、共通の pre-push を通るかを確かめられない。Bash か PowerShell のツールで打つ: {cmd.strip()}")
 if pushing:
     # 決まった形かを見る。空白の連続は 1 つに、空白を含まない引用符は外してから比べる
     # (git push origin "work/x" は通す。"--no-verify" のように囲んでも形に合わないので止まる)。
