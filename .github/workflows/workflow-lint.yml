@@ -93,7 +93,10 @@ jobs:
           sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
           MODE = os.environ["MODE"]
           LEVEL = {"warn": "warning", "error": "error"}.get(MODE)
-          DEADLINE = time.monotonic() + 300   # ジョブの制限 (10 分) に当たると warn でも失敗するので、先に切り上げる
+          # 検査にかける秒数の上限。全体は、ジョブの制限 (10 分) に当たると warn でも失敗するので、先に切り上げる。
+          # まとめての検査は、終わらないファイルがあっても、1 つずつやり直す時間が残るように切り上げる。
+          TOTAL, BATCH, SINGLE = 300, 120, 60
+          DEADLINE = time.monotonic() + TOTAL
           log = []
 
           # ファイル名も shellcheck の出力も、呼び出し側のリポジトリの中身で決まる。ワークフローコマンドとして
@@ -115,21 +118,38 @@ jobs:
 
           # 指摘の一覧。最後まで終わらなければ None。異常終了したときの終了コードは「指摘あり」と同じ 1 なので、
           # 最後まで終わったときだけ出る json1 の出力で見分ける。-S warning: info と style は出さない。
-          def shellcheck(paths):
+          def shellcheck(paths, limit):
               try:
                   p = subprocess.run(
                       ["shellcheck", "-S", "warning", "-f", "json1", "--", *("./" + f for f in paths)],
-                      capture_output=True, encoding="utf-8", errors="replace", timeout=DEADLINE - time.monotonic())
+                      capture_output=True, encoding="utf-8", errors="replace",
+                      timeout=min(limit, DEADLINE - time.monotonic()))
+                  log.extend(p.stderr.splitlines())
+                  if p.returncode in (0, 1):
+                      return json.loads(p.stdout)["comments"]
+                  why = f"終了コード {p.returncode}"
               except FileNotFoundError:
                   give_up("shellcheck が無いので、シェルスクリプトを検査できない")
               except subprocess.TimeoutExpired:
-                  log.append("shellcheck が時間内に終わらなかった")
-                  return None
-              log.extend(p.stderr.splitlines())
-              try:
-                  return json.loads(p.stdout)["comments"] if p.returncode in (0, 1) else None
+                  why = "時間切れ"
               except ValueError:
-                  return None
+                  why = "結果を出さずに終わった"
+              except OSError as e:   # 起動できない (ファイルが多すぎて渡せないなど)
+                  why = e.strerror
+              log.append(f"検査できなかった ({why}): {paths[0] if len(paths) == 1 else f'{len(paths)} 件まとめて'}")
+              return None
+
+          def is_shell(f):
+              name = f.rpartition("/")[2]
+              if name.endswith((".sh", ".bash")):
+                  return True
+              if "." in name[1:]:   # ほかの拡張子は見ない (.profile のような名前は拡張子なしとみなす)
+                  return False
+              try:
+                  with open(f, "rb") as fh:
+                      return re.match(rb"#!.*[/ ](ba|da|k)?sh(\s|$)", fh.readline(1024))
+              except OSError:   # 読めないものは shellcheck に渡し、検査できなかったことを伝える
+                  return True
 
           if LEVEL is None:
               print(f"::error::shellcheck の値は warn / error / off のどれか (いま: {text(MODE)})")
@@ -138,31 +158,21 @@ jobs:
           ls = subprocess.run(["git", "ls-files", "-z"], stdout=subprocess.PIPE)
           if ls.returncode != 0:
               give_up("git ls-files が失敗したので、シェルスクリプトを検査できない")
-          files = []
-          for f in map(os.fsdecode, ls.stdout.split(b"\0")):
-              if not os.path.isfile(f):   # サブモジュールや消したファイル
-                  continue
-              name = f.rpartition("/")[2]
-              if name.endswith((".sh", ".bash")):
-                  files.append(f)
-              elif "." not in name[1:]:   # ほかの拡張子は見ない (.profile のような名前は拡張子なしとみなす)
-                  with open(f, "rb") as fh:
-                      if re.match(rb"#!.*[/ ](ba|da|k)?sh(\s|$)", fh.readline(1024)):
-                          files.append(f)
+          # サブモジュールと、消したファイルは除く
+          files = [f for f in map(os.fsdecode, ls.stdout.split(b"\0")) if os.path.isfile(f) and is_shell(f)]
           if not files:
               print("検査するシェルスクリプトが無い")
               sys.exit()
           print(f"検査対象: {len(files)} 件")
 
-          found, failed = shellcheck(files), []
+          found, failed = shellcheck(files, BATCH), []
           if found is None:
-              log.append("まとめて検査すると最後まで終わらなかったので、1 つずつ検査し直す")
+              log.append("1 つずつ検査し直す")
               found = []
               for f in files:
-                  one = shellcheck([f])
+                  one = shellcheck([f], SINGLE)
                   if one is None:
                       failed.append(f)
-                      log.append(f"検査できなかった: {f}")
                   else:
                       found += one
           for c in found:
@@ -174,14 +184,14 @@ jobs:
 
           # 注釈は 1 つの手順で種類ごとに 10 件までしか出ない。大事なものから出し、全件は上のログに残す
           if failed:
-              print(f"::{LEVEL}::shellcheck が最後まで終わらず、{len(failed)} 件のファイルを検査できなかった"
+              print(f"::{LEVEL}::{len(failed)} 件のファイルを shellcheck で検査できなかった"
                     f" (理由はジョブのログにある): {text(', '.join(failed[:5]))}{' ほか' * (len(failed) > 5)}")
-          if not found:
-              print("検査できたファイルに指摘なし" if failed else "指摘なし")
-          elif MODE == "error":
+          if found and MODE == "error":
               print(f"::error::shellcheck の指摘が {len(found)} 件ある")
-          else:
+          elif found:
               print(f"::notice::shellcheck の指摘が {len(found)} 件ある (shellcheck: warn なので失敗させない)")
+          elif len(failed) < len(files):
+              print("検査できたファイルに指摘なし" if failed else "指摘なし")
           for c in found[:10]:
               print(f"::{LEVEL} file={prop(c['file'])},line={c['line']},col={c['column']}::{text(c['message'])} [SC{c['code']}]")
 
