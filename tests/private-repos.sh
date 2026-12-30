@@ -116,6 +116,23 @@ run allow mcp__abc123__browser_click '{"text":"secret-repo"}'
 run deny Bash "gh pr view 1 --repo noxitro/secret-repo; gh pr create --body ok"
 run allow Bash "GH_REPO=noxitro/secret-repo gh pr create --body 'noxitro/solo'"
 run allow Bash "echo high five"
+run deny Bash "gh pr new --title t --body 'secret-repo で確認した'"
+# 端末にコマンドを打つ MCP のツールも、Bash・PowerShell と同じに見る
+term() { # term <deny|allow> <コマンド> [cwd] [tab_id]
+  run "$1" mcp__terminal__run_in_terminal "$("$PY" -c 'import json,sys
+a=sys.argv[1:]+["",""]; print(json.dumps({k:v for k,v in (("command",a[0]),("cwd",a[1]),("tab_id",a[2])) if v}))' "${@:2}")"
+}
+git -C "$T" init -q private
+git -C "$T/private" remote add origin https://github.com/noxitro/secret-repo
+term deny "gh pr create --title t --body 'see secret-repo'"
+term deny "gh pr edit 3 --repo noxitro/public --body-file $B"
+term allow "gh pr create --title t --body 'see another repo'"
+term allow "gh pr view 3 --repo noxitro/secret-repo"
+# 宛先は、新しいタブなら cwd、使い回すタブなら分からない (公開として扱い、相対パスの本文は止める)
+term allow "gh pr create --title t --body 'see noxitro/solo'" "$(native "$T/private")"
+term deny "gh pr create --title t --body 'see noxitro/solo'" "" c1
+term deny "gh pr create --title t --body-file clean.md" "" c1
+term allow "gh pr create --title t --body-file $C" "" c1
 # 2 回目のレビューの指摘: 全文で照合する (引用符の数・変数・here-string・< ・{ } に左右されない)
 run deny Bash "gh api repos/{owner}/{repo}/issues/1/comments -f body='secret-repo'"
 run deny PowerShell "gh api repos/noxitro/public/issues -f title={x} -f body='secret-repo'"

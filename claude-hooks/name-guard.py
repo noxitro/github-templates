@@ -11,6 +11,7 @@
 #     release・gist・label の create・edit、repo create・edit、api の書き込み) を含むコマンド。
 #     照合するのはコマンドの全文 (変数への代入やヒアドキュメントを含む) と、--body-file・--notes-file・-F・--input・
 #     @<ファイル>・gist のファイル・< で渡した本文のファイル。本文のファイルを読めないときは、検査できないので止める。
+#   端末にコマンドを打つ MCP のツール (Claude デスクトップアプリの run_in_terminal)。コマンドは Bash / PowerShell と同じに見る。
 #   MCP の GitHub ツールのうち、書くもの (create_* / update_* / add_* / merge_* / *_write など)。入力の文字列すべて。
 # 宛先を決めるときだけ、コマンドを引用符・コマンド置換・ヒアドキュメントを解釈して引数に分ける
 # (本文に書いた --repo を宛先と取り違えないため)。宛先は --repo / -R、GH_REPO、gh api の repos/<owner>/<name>、
@@ -465,6 +466,7 @@ def check_bash(cmd, ps, wd):
                 continue
             at, action = pos[0]
             rest = args[1:1 + at] + args[2 + at:]
+            action = "create" if action == "new" else action  # gh pr new などは create の別名
         target = target_of(group, action, rest, env_repo, wd)
         if target is None:
             continue
@@ -526,6 +528,12 @@ def main():
     if tool in ("Bash", "PowerShell"):
         cmd = tin.get("command")
         jobs = check_bash(cmd, tool == "PowerShell", wd) if isinstance(cmd, str) else []
+    elif tool.startswith("mcp__") and tool.split("__")[-1] == "run_in_terminal":
+        # 端末のシェルは、Windows では PowerShell、ほかではログインシェル。使い回すタブ (tab_id) は作業フォルダが分からないので、
+        # 在りえない場所にしておく (宛先は公開として扱い、相対パスで渡した本文は読めないものとして止める)。
+        cmd = tin.get("command")
+        wd = os.path.join(os.path.abspath(__file__), "unknown") if tin.get("tab_id") else local_path(str(tin.get("cwd") or ""), wd)
+        jobs = check_bash(cmd, sys.platform in ("win32", "cygwin", "msys"), wd) if isinstance(cmd, str) else []
     elif tool.startswith("mcp__"):
         jobs = check_mcp(tool, tin)
     else:

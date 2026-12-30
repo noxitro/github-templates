@@ -50,6 +50,10 @@ def is_git(word):
     return base(word) in ("git", "git.exe")
 
 
+def is_gh(word):
+    return base(word) in ("gh", "gh.exe")
+
+
 def is_shell(word):
     b = base(word)
     return (b[:-4] if b.endswith(".exe") else b) in ("bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
@@ -109,8 +113,9 @@ def lex(text, i=0, stop=False):
             buf.append("Q")
             return
         side.extend(code)
-        if is_git(literal) and not code:
-            buf.append("git")
+        if (is_git(literal) or is_gh(literal) or runs_string(literal)) and not code:
+            # 空白を含むパスで書いたコマンド (& "C:\Program Files\Git\bin\bash.exe" -c "...") も、名前だけを残して見分ける。
+            buf.append("git" if is_git(literal) else base(literal))
         elif literal == "" or code or re.search(r"\s", literal):
             # gh api の宛先 ("repos/$(...)/contents/a b.txt") は、/contents/・/git/ が見えるよう 1 語の形で残す
             # (区切りやコメントになる文字は _ に変える)。それ以外のメッセージや本文は印 Q にする。
@@ -433,7 +438,7 @@ def ask_lines(dst, kind, src, expect, remote):
 for seg in re.split(r"[;&|()\n`]|\$\(", plain):
     words = seg.split()
     for k, w in enumerate(words):
-        if base(w) in ("gh", "gh.exe") and words[k + 1:k + 2] == ["api"] and gh_api_writes(words[k + 2:]):
+        if is_gh(w) and words[k + 1:k + 2] == ["api"] and gh_api_writes(words[k + 2:]):
             out("deny", "gh api でのファイル・コミットの書き込みは pre-push を通らない。")
 
 # コマンドの区切りで分け、区切りの中のどこかに git があれば、その後ろのサブコマンドを見る
@@ -463,7 +468,8 @@ for seg in re.split(SEP, plain):
     words = seg.split()
     for k, w in enumerate(words):
         # gh repo create --push は内部で git push する。push 先は <owner>/<name> と書いたときだけ分かる。
-        if (base(w) in ("gh", "gh.exe") and words[k + 1:k + 3] == ["repo", "create"]
+        # new は create の別名。
+        if (is_gh(w) and words[k + 1:k + 3] in (["repo", "create"], ["repo", "new"])
                 and any(x == "--push" or x.startswith("--push=") for x in words[k + 3:])):
             name, _ = first_arg(words[k + 3:], GH_CREATE_WITH_ARG)
             inner.append((k, "gh", name if "/" in name else ""))
@@ -472,7 +478,8 @@ for seg in re.split(SEP, plain):
         i = k + 1
         while i < len(words) and words[i].startswith("-"):
             i += 2 if words[i] in GLOBAL_WITH_ARG else 1
-        sub = words[i] if i < len(words) else ""
+        # git push>log のように、リダイレクトを空白なしで続けたものも push と読む。
+        sub = re.split("[<>]", words[i])[0] if i < len(words) else ""
         if sub == "send-pack":
             out("deny", "git send-pack は pre-push を通らない。")
         if sub == "lfs" and words[i + 1:i + 2] == ["push"]:

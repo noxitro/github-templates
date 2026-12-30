@@ -153,6 +153,30 @@ run allow mcp__terminal__read_terminal ""
 # 端末のシェルは、Windows では PowerShell (\ は普通の文字)、ほかでは bash など (\" は引用符を閉じない)。それに合わせて読む
 case "$("$PY" -c 'import sys; print(sys.platform)' | tr -d '\r')" in win32 | cygwin | msys) exp_ps=deny ;; *) exp_ps=allow ;; esac
 run "$exp_ps" "$TERM_TOOL" 'Set-Location "E:\repo\"; git push origin main; Write-Host "done"'
+# どの OS で試しても両方の読み方を確かめる (判定の本体を、sys.platform を変えて直接動かす)
+as_os() { # as_os <期待する判定> <sys.platform> <コマンド>
+  got=$("$PY" -c 'import json,sys;print(json.dumps({"tool_name":sys.argv[1],"tool_input":{"command":sys.argv[2]},"cwd":"."}))' "$TERM_TOOL" "$3" |
+    "$PY" -c 'import runpy,sys; sys.platform=sys.argv[1]; runpy.run_path(sys.argv[2])' "$2" "$ROOT/claude-hooks/push-guard.py" | head -1)
+  if [ "$got" = "$1" ]; then printf 'ok   %-5s %-10s %s\n' "$got" "$2" "$3"
+  else printf 'FAIL %-5s %-10s (want %s) %s\n' "$got" "$2" "$1" "$3"; fails=$((fails + 1)); fi
+}
+as_os deny win32 'Set-Location "E:\repo\"; git push origin main; Write-Host "done"'
+as_os allow linux 'Set-Location "E:\repo\"; git push origin main; Write-Host "done"'
+# 空白を含むパスで書いた gh とシェルも、git と同じに見分ける
+for t in PowerShell "$TERM_TOOL"; do
+  for c in "& 'C:/Program Files/Git/bin/bash.exe' -lc 'git push --no-verify origin main'" \
+           "& 'C:/Program Files/PowerShell/7/pwsh.exe' -NoProfile -Command 'git push --no-verify'" \
+           "& 'C:/Program Files/GitHub CLI/gh.exe' api -X PUT repos/o/r/contents/a.txt -f message=m" \
+           "& 'C:/Program Files/GitHub CLI/gh.exe' repo create someone-else/foo --source . --public --push"; do
+    run deny "$t" "$c"
+  done
+done
+run deny Bash "'/c/Program Files/Git/bin/bash.exe' -lc 'git push --no-verify origin main'"
+run allow Bash "'/c/Program Files/Git/bin/bash.exe' -lc 'git status'"
+run allow Bash 'git commit -m "run it with bash -c before git push"'
+# リダイレクトを空白なしで続けたものと、gh repo create の別名
+run deny Bash "git push>log.txt"
+run deny Bash "gh repo new someone-else/foo --source=. --public --push"
 
 # + で始まる refspec は --force と同じ。git lfs push と、シェルへパイプしたヒアドキュメントの中の push も止める
 run deny Bash "git push origin +main"
