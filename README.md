@@ -21,6 +21,7 @@
 | `scripts/file-format/` | `file-format.yml` の検査本体と、BOM を外す `strip-bom.py` |
 | `scripts/discord_webhook.py` | 共通ワークフローから失敗を Discord に流す |
 | `scripts/apply-templates.sh` | `templates/` の雛形を各リポジトリへ PR で配る (手元で実行) |
+| `scripts/init-templates.sh` | 公開リポジトリに必須の雛形を、手元のリポジトリに置く (最初の push の前に使う。下の「公開リポジトリには雛形を必須にする」) |
 | `scripts/template-status.py` | 各リポジトリへの雛形とルールセットの適用状態を一覧表にする (手元で実行、`template-status.bat` でダブルクリック起動) |
 | `templates/` | 各リポジトリに置く薄い設定 (共通ワークフローの呼び出し・Dependabot・SECURITY.md・PR テンプレートなど) |
 
@@ -109,7 +110,7 @@ CI のジョブ名はリポジトリごとに違うので、テンプレート�
 |---|---|
 | pre-commit | user.email が noreply か / ステージした内容 (`scan.sh` と gitleaks) / 改行の混在と BOM を直す (`fix-format.py`、止めない) |
 | commit-msg | コミットメッセージに禁止リストの名前・手元の追加の禁止語が無いか |
-| pre-push | push する各コミットが追加・変更したファイル・コミットとタグのメタデータ・作成者とコミッターのメールアドレス・gitleaks。push 先が公開なら、非公開リポジトリの名前も |
+| pre-push | push する各コミットが追加・変更したファイル・コミットとタグのメタデータ・作成者とコミッターのメールアドレス・gitleaks。push 先が公開なら、非公開リポジトリの名前と、必須の雛形が入っているか (下の「公開リポジトリには雛形を必須にする」) も |
 
 `scan.sh` が見るもの: 秘密情報 (鍵・トークン・接続文字列・Discord の Webhook URL)、
 個人情報 (ローカル絶対パス・個人メール・このマシンのユーザー名とホスト名。ユーザー名とホスト名は手元でだけ見る。CI で取れるのはランナーのもので、依存のパスに誤って当たるため)、
@@ -253,6 +254,33 @@ pre-push は、Python または gitleaks が無いと push を止める。ファ
 `publish-gate.sh` は、リポジトリの `git-hooks/publish-gated.txt` (公開リポジトリの名前だけ) に載った公開リポジトリへの push を、
 手元の `publish-gate.txt` に経由先が無い環境では止める。
 
+### 公開リポジトリには雛形を必須にする
+
+公開リポジトリに次の雛形が無いと、push を止める (`git-hooks/require-templates.sh`。pre-push から呼ぶ)。
+一覧は `git-hooks/required-templates.txt` にあり、ここを直せば必須にするものを変えられる。
+
+- `.claude/settings.json`、`.claude/hooks/session-start.sh`、`.claude/hooks/push-guard.sh`
+- `.github/workflows/` の `secret-scan.yml`、`file-format.yml`、`workflow-lint.yml`
+
+止まったら、そのリポジトリの中で次を実行し、増えたファイルをコミットしてから push し直す。
+既にあるファイルは変えないので、何度実行してもよい。GitHub にまだ無いリポジトリや、最初の push の前でも使える。
+
+```sh
+bash ~/.config/nox/github-templates/scripts/init-templates.sh
+```
+
+- **対象**: 持ち主が noxitro の公開リポジトリ。非公開リポジトリ、フォーク、このリポジトリ自身は見ない。
+  公開かどうかは、雛形が足りないときだけ GitHub に認証なしで聞く (読めれば公開)。確かめられないときは止める。
+- **通すもの**: push するコミットに雛形があるもの。既定ブランチ以外への push は、既定ブランチに入っていれば、
+  雛形を入れる前に分かれたブランチや、履歴のつながらないブランチ (`gh-pages` など) も通す。
+  雛形を消したブランチと、既定ブランチから雛形を消す push は止める。
+- **見るのは有無だけ**: 古い版や、リポジトリ独自の中身でも通す (雛形を直すたびに全リポジトリの push が止まらないように)。
+  中身は下の「適用状態を一覧で見る」で見る。
+- **公開への切り替え**: 切り替えた時点で履歴がすべて公開され、push を通らない。Claude Code が
+  `gh repo edit --visibility public` か、`gh api` での同じ変更を実行しようとしたときは、雛形が既定ブランチに無ければ止める (`name-guard.py`)。
+- **止められないもの**: 共通のフックを入れていない環境からの push、ブラウザでの編集、GitHub の画面や自分のターミナルでの公開への切り替え。
+  公開リポジトリの既定ブランチは、ルールセットの必須チェック `scan / Scan` を付けておくと、検査の無い PR をマージできなくなる。
+
 ### 改行コードと BOM の自動修正 (pre-commit)
 
 `fix-format.py` が、ステージした内容の次の事故をコミットの前に直す。コミットは止めない
@@ -356,7 +384,8 @@ gitleaks は Windows なら `winget install Gitleaks.Gitleaks` で入れる。�
 
 ### 新しいリポジトリの初期設定
 
-`templates/` の中から使うものを写したうえで (共通ワークフローの呼び出しは下の「雛形を配る」で PR にできる)、
+公開リポジトリに必須の雛形は、最初の push の前に `scripts/init-templates.sh` で置く (上の「公開リポジトリには雛形を必須にする」)。
+`templates/` のほかのものは使うものだけ写し (共通ワークフローの呼び出しは下の「雛形を配る」で PR にもできる)、
 リポジトリの設定を揃える。
 
 1. **Settings → Code security**: Dependabot alerts / security updates、Secret scanning と Push protection、
@@ -406,6 +435,8 @@ OWNER=noxitro REPOS=all SETS=secret-scan,file-format bash scripts/apply-template
   雛形から外したファイルは、以前の雛形そのままのときだけ消す。
   `.gitignore` で外しているパスにも入れない。どちらも PR の本文に残す。
 - PR のブランチは `templates/apply`。流し直すと、開いている PR の中身が置き換わる。マージは人が行う。
+- 必須の雛形が足りない公開リポジトリには、足りない組をすべて `SETS` に書く。一部だけだと pre-push が止める
+  (上の「公開リポジトリには雛形を必須にする」)。
 - `SECURITY.md`・PR テンプレート・`dependabot.yml`・`.editorconfig` はリポジトリごとに中身を直すので配らない。
 
 Actions のワークフローにはしていない。`GITHUB_TOKEN` はほかのリポジトリやワークフローのファイルに書けないので、

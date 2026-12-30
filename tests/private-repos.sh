@@ -163,7 +163,9 @@ mkdir -p "$T/bin"
 printf '#!/bin/sh
 exit 0
 ' > "$T/bin/gitleaks"
-chmod +x "$T/bin/gitleaks"
+# 雛形の必須の検査 (require-templates.sh) は tests/require-templates.sh で見る。ここでは push 先を非公開として扱わせる。
+printf '#!/bin/sh\nprintf 401\n' > "$T/bin/curl"
+chmod +x "$T/bin/gitleaks" "$T/bin/curl"
 push() {
   exp=$1 url=$2
   if printf 'refs/heads/main %s refs/heads/main %s\n' "$tip" "$zero" |

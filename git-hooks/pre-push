@@ -30,11 +30,14 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 
-while read -r _local_ref local_sha _remote_ref remote_sha; do
+while read -r _local_ref local_sha remote_ref remote_sha; do
   [ "$local_sha" = "$ZERO" ] && continue          # ブランチ削除
 
   # 非公開リポジトリを経由しない公開を止める (publish-gated.txt か手元の publish-gate.txt に載った公開リポジトリだけ)。
   sh "$DIR/publish-gate.sh" "${2:-}" "$local_sha" "$remote_sha" || status=1
+
+  # 公開リポジトリに、共通の雛形が入っていないまま push するのを止める。
+  sh "$DIR/require-templates.sh" "${2:-}" "${1:-}" "$local_sha" "$remote_ref" < /dev/null || status=1
 
   # 新規 ref は、push 先と同じリモートの既定ブランチ (refs/remotes/<remote>/HEAD) から辿れるコミットだけを
   # 公開済みとして除き、残りの到達できる全履歴を検査する。ほかのリモートやほかのブランチの remote-tracking ref は

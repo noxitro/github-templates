@@ -1,0 +1,9 @@
+# 公開リポジトリに必ず入れる雛形 (templates/ からのパス、1 行 1 つ)。
+# 無いまま公開リポジトリへ push すると require-templates.sh が止める。scripts/init-templates.sh もこの一覧を使う。
+# 見るのは有無だけ。中身が今の雛形と同じかは scripts/template-status.py で見る。
+.claude/settings.json
+.claude/hooks/session-start.sh
+.claude/hooks/push-guard.sh
+.github/workflows/secret-scan.yml
+.github/workflows/file-format.yml
+.github/workflows/workflow-lint.yml
