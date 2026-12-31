@@ -86,6 +86,9 @@ jobs:
       - name: private-terms
         shell: bash
         run: bash tests/private-terms.sh
+      - name: hook-encoding
+        shell: bash
+        run: bash tests/hook-encoding.sh
       - name: template-status
         shell: bash
         run: bash tests/template-status.sh

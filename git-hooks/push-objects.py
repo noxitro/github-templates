@@ -81,6 +81,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # 出力を UTF-8 に揃える理由は check-external-names.py と同じ。標準出力にはバイト列をそのまま書く。
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         raise SystemExit(main())
     except (ValueError, UnicodeError, subprocess.CalledProcessError) as error:

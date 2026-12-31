@@ -308,7 +308,7 @@ def main() -> int:
         if "--target" in args:
             i = args.index("--target")
             target = slug_of(args[i + 1]) if i + 1 < len(args) else ""
-        hit = check(sys.stdin.read(), target)
+        hit = check(sys.stdin.buffer.read().decode("utf-8", errors="replace"), target)
         if hit:
             print(f"非公開リポジトリの名前 {hit} が含まれる", file=sys.stderr)
             return 1
@@ -318,4 +318,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # 出力を UTF-8 に揃える理由は check-external-names.py と同じ。
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())

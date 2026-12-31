@@ -273,6 +273,10 @@ pre-push は、Python または gitleaks が無いと push を止める。ファ
 Claude Code on the web では、セッションの初めに `claude-hooks/session-start.sh` が全部の履歴を取り、既定ブランチを設定する。
 ローカルフックは `--no-verify` や API で迂回できる。
 
+フックの Python は、環境の既定の文字コードによらず、パスを UTF-8 で読み、メッセージを UTF-8 で出す。日本語の Windows の既定 (cp932) のままだと、
+出力を UTF-8 として読む git のクライアント (Visual Studio など) が、メッセージの代わりに文字コードのエラーを出す。
+フックに Python を足すときも同じようにする (`tests/hook-encoding.sh` で確かめる)。
+
 ### 手元にだけ置く一覧 (`~/.config/nox/`)
 
 非公開リポジトリの名前や、公開したくない語を含む一覧は、公開しているこのリポジトリには置かない。
