@@ -235,6 +235,8 @@ def main():
 
 if __name__ == "__main__":
     try:
+        # 出力を UTF-8 に揃える理由は check-external-names.py と同じ。
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
         sys.exit(main())
     except Exception as e:  # noqa: BLE001 コミットは止めない
         print(f"pre-commit: 改行と BOM の修正を飛ばした ({e})", file=sys.stderr)
