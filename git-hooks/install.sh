@@ -10,7 +10,7 @@ DIR=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
 chmod +x "$DIR"/pre-commit "$DIR"/commit-msg "$DIR"/pre-push "$DIR"/post-* 2>/dev/null || true
 # git の記録に無い実行権限は外す。付いていると「手元の変更」になり、そのファイルが変わったときに git pull が止まる
 # (以前はここで *.sh と *.py のすべてに付けていた。ほかのスクリプトは sh や python を通して呼ぶので、要らない)。
-git -C "$DIR" ls-files -s . 2>/dev/null | while read -r mode _ _ file; do
+git -C "$DIR" -c core.quotePath=false ls-files -s . 2>/dev/null | while read -r mode _ _ file; do
   [ "$mode" != 100644 ] || chmod a-x "$DIR/$file" 2>/dev/null || true
 done
 git config --global core.hooksPath "$DIR"

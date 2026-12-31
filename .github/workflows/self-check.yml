@@ -98,6 +98,9 @@ jobs:
       - name: workflow-lint (shellcheck)
         shell: bash
         run: bash tests/workflow-lint-shellcheck.sh
+      - name: secret-scan (file names)
+        shell: bash
+        run: bash tests/secret-scan.sh
       # このリポジトリの既定ブランチの全履歴を、CI の全履歴の検査と同じく .githooks-allow-commits 付きで見る。
       # 一覧の SHA が正しいことと、禁止語を足して古い履歴が当たり始めたことを、force push や手動実行を待たずに確かめる。
       - name: Default branch history
