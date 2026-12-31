@@ -195,6 +195,8 @@ run allow Bash 'bash -c "git commit -m \"fix #12: git push\" && git status"'
 # 置換を含むもの、別の種類のシェルに渡すもの、引用符の中に引用符を入れたもの
 run deny Bash 'bash -c "cd \"$(git rev-parse --show-toplevel)\" && git commit -m \"fix #12\" && git push --no-verify"'
 run deny Bash 'bash -c "git -C \"$(pwd)\" push --no-verify"'
+run deny Bash 'bash -c "git -C $(pwd) push --no-verify"'
+run allow Bash 'bash -c "git -C $(git rev-parse --show-toplevel) stash push -m wip"'
 run deny Bash 'powershell -Command "Set-Location \"E:\repo\\\"; git push --no-verify; Write-Host \"done\""'
 run deny Bash 'cmd //c "git push --no-verify"'
 run deny Bash "bash -c 'git commit -m '\\''wip'\\''; git push --no-verify'"

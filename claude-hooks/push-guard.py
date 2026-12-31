@@ -161,12 +161,14 @@ def lex(text, i=0, stop=False):
             if text.startswith("$(", j) and not text.startswith("$((", j):
                 inner, j = lex(text, j + 2, True)
                 code.append(inner)
+                lit.append("Q")  # 置換の結果の代わりの印。空にすると、git -C $(pwd) push の -C が push を値として取る
                 continue
             if not ps and ch == "`":
                 e = j + 1
                 while e < n and text[e] != "`":
                     e += 2 if text[e] == "\\" else 1
                 code.append(lex(text[j + 1:e])[0])
+                lit.append("Q")
                 j = e + 1
                 continue
             lit.append(ch)

@@ -149,7 +149,9 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 `push-guard.sh` と `permissions.deny` は事故を防ぐためのもので、わざと抜けようとするエージェントへの境界ではない
 (たとえばスクリプトに書いてから実行する push、git の alias、変数に入れてから `eval` するコマンド、GraphQL でのコミット、
 別のコマンドに渡して実行させる push (`git submodule foreach 'git push'`、`Start-Process git`、`ssh <host> "git push"`)、
-種類の違う引用符をつないでシェルに渡す push (`bash -c 'cd '"$DIR"' && git push'`) は見ていない)。
+囲まない置換をオプションの値にした push (`git -C $(pwd) push`) は見ていない)。
+`bash -c "..."` のようにシェルに渡す文字列の中も見るが、引用符のつなぎ方や、別の種類のシェルに渡すときの書き方によっては見落とす。
+逆に、その中のメッセージに書いた `git push` で止まることもある (文字列に入れずに、そのまま実行すればよい)。
 
 - **push の形**: 単独の 1 行の `git push` で、オプションは `-u` / `--set-upstream` / `--force-with-lease[=<ref>[:<SHA>]]` / `--delete` / `-d` /
   `--tags` / `--follow-tags` だけ (ブランチとの順番は問わない。`git push origin --delete work/old` も通る)。
