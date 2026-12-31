@@ -192,6 +192,15 @@ run deny Bash 'bash -c "git commit -m \"fix #12\" && git push --no-verify"'
 run deny Bash 'bash -c "\"/c/Program Files/Git/bin/git.exe\" push --no-verify"'
 run deny PowerShell 'pwsh -c "git commit -m `"fix #12`"; git push --no-verify"'
 run allow Bash 'bash -c "git commit -m \"fix #12: git push\" && git status"'
+# 置換を含むもの、別の種類のシェルに渡すもの、引用符の中に引用符を入れたもの
+run deny Bash 'bash -c "cd \"$(git rev-parse --show-toplevel)\" && git commit -m \"fix #12\" && git push --no-verify"'
+run deny Bash 'bash -c "git -C \"$(pwd)\" push --no-verify"'
+run deny Bash 'powershell -Command "Set-Location \"E:\repo\\\"; git push --no-verify; Write-Host \"done\""'
+run deny Bash 'cmd //c "git push --no-verify"'
+run deny Bash "bash -c 'git commit -m '\\''wip'\\''; git push --no-verify'"
+run deny PowerShell "pwsh -c 'git commit -m ''wip''; git push --no-verify'"
+run allow Bash "git commit -m 'don'\\''t run git push here'"
+run allow PowerShell "git commit -m 'don''t run git push here'"
 # gh api の宛先や、作るリポジトリの名前がコマンドの名前で終わっていても、宛先を見失わない
 for c in 'gh api -X PUT "repos/o/r/contents/bin/script" -f message=m' 'gh api -X PUT "repos/o/r/contents/git" -f message=m' \
          'gh api -X PUT "/repos/o/r/contents/my dir/bash" -f message=m' \

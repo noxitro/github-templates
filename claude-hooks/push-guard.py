@@ -68,8 +68,8 @@ def is_command_path(text):
     # 空白を含むパスで書いた git・gh・シェル ("C:\Program Files\Git\bin\bash.exe")。gh とシェルは、題名などの文が
     # /bash で終わるだけのものを取り違えないよう、絶対パスか変数 ($env:ProgramFiles、$HOME) で始まるものに限る
     # (/repos/ で始まるのは gh api の宛先)。
-    root = r"(?!/repos/)([A-Za-z]:|~|\$\{[^}]*\}|\$(env:)?\w+)?[\\/]"
-    return is_git(text) or bool((is_gh(text) or runs_string(text)) and re.match(root, text, re.I))
+    root = r"(?!/repos/)([A-Za-z]:|~|\$\{[^}]*\}|\$([Ee][Nn][Vv]:)?\w+)?[\\/]"
+    return is_git(text) or bool((is_gh(text) or runs_string(text)) and re.match(root, text))
 
 
 SEP = r"[;&|(){}\n`!]|\$\("
@@ -115,10 +115,14 @@ def lex(text, i=0, stop=False):
             words = words[:-1]
         prev = words[-1].lower() if words else ""
         runs = (prev in ("eval", "invoke-expression", "iex")
-                or (re.fullmatch(r"-[a-z]*c|/c|/k|-command", prev) and any(runs_string(w) for w in words[:-1])))
+                or (re.fullmatch(r"-[a-z]*c|//?[ck]|-command", prev) and any(runs_string(w) for w in words[:-1])))
         if runs:
-            # 中のシェルが受け取るのは、\" などの打ち消しを外した文字列。置換を含むものは、地の文に置換の中身が無いので、そのまま読む。
-            side.append(lex(raw if code else literal)[0])
+            # 中のシェルが受け取るのは、\" などの打ち消しを外した文字列 (literal)。ただし、別の種類のシェルに渡すものは打ち消しの
+            # 書き方が違い、置換を含むものは literal に置換の中身が無い。どちらかの読み方で見つかれば止めるよう、両方で読む。
+            side.extend(code)
+            side.append(lex(raw)[0])
+            if literal != raw:
+                side.append(lex(literal)[0])
             buf.append("Q")
             return
         side.extend(code)
@@ -261,11 +265,19 @@ def lex(text, i=0, stop=False):
                 i = j + 1
                 continue
         if c == "'":
+            # bash の '\'' と PowerShell の '' は、引用符の中に ' を入れる書き方なので、続きも同じ文字列として読む。
+            quote = "''" if ps else "'\\''"
             j = text.find("'", i + 1)
-            if j >= 0:
-                body = text[i + 1:j]
-                emit(body, body, [])
-                i = j + 1
+            end, parts = j, [text[i + 1:j]]
+            while j >= 0 and text.startswith(quote, j):
+                k = j + len(quote)
+                j = text.find("'", k)
+                if j >= 0:
+                    end = j
+                    parts.append(text[k:j])
+            if end >= 0:
+                emit(parts[0], "'".join(parts), [])
+                i = end + 1
                 continue
         if c == '"':
             r = dquote(i + 1)
