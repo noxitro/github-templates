@@ -34,12 +34,12 @@ scan() {
     fails=$((fails + 1))
   fi
 }
-# add <名前 (printf の書式)> <中身>: OS が作れない名前もあるので、作業ツリーを通さずにステージする。
+# add <名前 (printf の書式)> <中身> [<モード>]: OS が作れない名前もあるので、作業ツリーを通さずにステージする。
 add() {
   local blob
   blob=$(printf '%s\n' "$2" | git hash-object -w --stdin)
   # shellcheck disable=SC2059
-  { printf '100644 %s\t' "$blob"; printf "$1"; printf '\0'; } | git update-index -z --index-info
+  { printf '%s %s\t' "${3:-100644}" "$blob"; printf "$1"; printf '\0'; } | git update-index -z --index-info
 }
 commit() { git commit -qm "$1"; git rev-parse HEAD; }
 restart() { git reset -q --soft "$base"; git read-tree "$base"; }
@@ -50,12 +50,10 @@ JA='docs/\346\227\245\346\234\254\350\252\236.md'   # docs/日本語.md
 
 git init -q "$T/repo"
 cd "$T/repo"
-cp -R "$ROOT/git-hooks" .nox-hooks-src
 mkdir .nox-hooks
-mv .nox-hooks-src .nox-hooks/git-hooks
+cp -R "$ROOT/git-hooks" .nox-hooks/
 git config user.name Tester
 git config user.email tester@users.noreply.github.com
-git config core.hooksPath /dev/null
 git config core.protectNTFS false   # Windows でも、Linux で作れる名前を扱う
 add README.md safe
 add old.md "$BAD"
@@ -108,6 +106,15 @@ for name in 'a\tb.md' 'a\nb.md' 'a\rb.md'; do
   scan "全ツリー: $name は止める" 1 "検査できない" pull_request
 done
 
+# シンボリックリンク (120000) と、ふつうのファイルからそれに変えたものも見る。
+restart
+add link.md "$BAD" 120000
+add README.md "$BAD" 120000
+commit link > /dev/null
+scan "差分: シンボリックリンクを検査する" 1 "[LICENSE] link.md" push "$base"
+scan "差分: 種類を変えたファイルを検査する" 1 "[LICENSE] README.md" push "$base"
+scan "全ツリー: シンボリックリンクを検査する" 1 "[LICENSE] link.md" pull_request
+
 # サブモジュールの中身は別のリポジトリにあるので見ない。
 restart
 git update-index --add --cacheinfo "160000,$base,sub"
@@ -115,12 +122,19 @@ commit submodule > /dev/null
 scan "差分: サブモジュールは見ない" 0 "対象ファイルなし" push "$base"
 scan "全ツリー: サブモジュールは見ない" 0 "検査対象: 2" pull_request
 
-# 中身を読めないファイルは、外さずに止める。
-restart
-tree=$({ git ls-tree "$base"; printf '100644 blob %s\tlost.md\n' 1111111111111111111111111111111111111111; } | git mktree --missing)
-git update-ref HEAD "$(git commit-tree -p "$base" -m lost "$tree")"
-scan "差分: 中身を読めないファイルは止める" 1 "" push "$base"
-scan "全ツリー: 中身を読めないファイルは止める" 1 "" pull_request
+# 中身を読めないファイルと、一覧を取れないフォルダは、外さずに止める。
+lose() { # $1 = 無いオブジェクトのモードと種類
+  local tree
+  restart
+  tree=$({ git ls-tree "$base"; printf '%s 1111111111111111111111111111111111111111\tlost\n' "$1"; } | git mktree --missing)
+  git update-ref HEAD "$(git commit-tree -p "$base" -m lost "$tree")"
+}
+lose '100644 blob'
+scan "差分: 中身を読めないファイルは止める" 1 "オブジェクトが見つからない" push "$base"
+scan "全ツリー: 中身を読めないファイルは止める" 1 "オブジェクトが見つからない" pull_request
+lose '040000 tree'
+scan "差分: 一覧を取れないフォルダは止める" 128 "" push "$base"
+scan "全ツリー: 一覧を取れないフォルダは止める" 128 "" pull_request
 
 echo "failures: $fails"
 [ "$fails" -eq 0 ]
