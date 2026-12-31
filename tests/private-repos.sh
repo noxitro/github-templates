@@ -168,6 +168,13 @@ esac
 printf '%s\n' noxitro/secret-repo noxitro/solo Noxitro/My.App noxitro/.github | "$PY" "$ROOT/git-hooks/private_repos.py" import
 check hit noxitro/public "noxitro/.github を見る"
 
+# このリポジトリの外のフックが、モジュールとして読み込んで使う形 (引数は 3 つ)
+got=$(GH_REPO=noxitro/public "$PY" -c 'import importlib.util,sys
+s=importlib.util.spec_from_file_location("ng",sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m)
+print(m.check_bash("gh pr create --body x",False,".")[0][0], m.check_mcp("mcp__github__get_me",{}), m.lex("gh a",False).segments[0][0][0], m.base("/x/gh"))' \
+  "$(native "$ROOT/claude-hooks")/name-guard.py" 2>&1)
+[ "$got" = "noxitro/public [] gh gh" ] && ok "外から check_bash を 3 つの引数で呼べる" || ng "外からの呼び出し: $got"
+
 # pre-push (公開の push 先だけ止める)
 P="$T/pp"
 git init -q "$P"
