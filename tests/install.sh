@@ -16,6 +16,7 @@ git config --global init.defaultBranch main
 mkdir -p "$T/src"
 git -C "$ROOT" checkout-index -a --prefix="$T/src/"
 cp "$ROOT/git-hooks/install.sh" "$T/src/git-hooks/install.sh"
+echo '#!/bin/sh' > "$T/src/git-hooks/日本語.sh"   # ASCII でない名前も、ほかと同じに扱う
 git init -q "$T/src"
 git -C "$T/src" add -A && git -C "$T/src" commit -qm v1
 C="$T/clone"
