@@ -66,8 +66,10 @@ def runs_string(word):
 
 def is_command_path(text):
     # 空白を含むパスで書いた git・gh・シェル ("C:\Program Files\Git\bin\bash.exe")。gh とシェルは、題名などの文が
-    # /bash で終わるだけのものを取り違えないよう、絶対パスに限る (/repos/ で始まるのは gh api の宛先)。
-    return is_git(text) or bool((is_gh(text) or runs_string(text)) and re.match(r"(?!/repos/)([A-Za-z]:|~)?[\\/]", text))
+    # /bash で終わるだけのものを取り違えないよう、絶対パスか変数 ($env:ProgramFiles、$HOME) で始まるものに限る
+    # (/repos/ で始まるのは gh api の宛先)。
+    root = r"(?!/repos/)([A-Za-z]:|~|\$\{[^}]*\}|\$(env:)?\w+)?[\\/]"
+    return is_git(text) or bool((is_gh(text) or runs_string(text)) and re.match(root, text, re.I))
 
 
 SEP = r"[;&|(){}\n`!]|\$\("
@@ -115,7 +117,8 @@ def lex(text, i=0, stop=False):
         runs = (prev in ("eval", "invoke-expression", "iex")
                 or (re.fullmatch(r"-[a-z]*c|/c|/k|-command", prev) and any(runs_string(w) for w in words[:-1])))
         if runs:
-            side.append(lex(raw)[0])
+            # 中のシェルが受け取るのは、\" などの打ち消しを外した文字列。置換を含むものは、地の文に置換の中身が無いので、そのまま読む。
+            side.append(lex(raw if code else literal)[0])
             buf.append("Q")
             return
         side.extend(code)

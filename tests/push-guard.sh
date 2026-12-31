@@ -179,6 +179,19 @@ for c in '"C:\Program Files\Git\bin\bash.exe" -c "git push --no-verify origin ma
          '"C:\Program Files\GitHub CLI\gh.exe" api -X PUT repos/o/r/contents/a.txt -f message=m'; do
   run deny Bash "$c"
 done
+# 変数で始まるパス
+for c in '& "$env:ProgramFiles\GitHub CLI\gh.exe" api -X PUT repos/o/r/contents/a.txt -f message=m' \
+         '& "${env:ProgramFiles(x86)}\My Git\bin\bash.exe" -c "git push --no-verify"' \
+         '& "$env:ProgramFiles\GitHub CLI\gh.exe" repo create someone-else/foo --source . --public --push'; do
+  run deny PowerShell "$c"; run deny "$TERM_TOOL" "$c"
+done
+run deny Bash '"$PROGRAMFILES/GitHub CLI/gh.exe" api -X PUT repos/o/r/contents/a.txt -f message=m'
+run deny Bash '"$HOME/my tools/bash" -c "git push --no-verify"'
+# シェルに渡す文字列の中の \" と #
+run deny Bash 'bash -c "git commit -m \"fix #12\" && git push --no-verify"'
+run deny Bash 'bash -c "\"/c/Program Files/Git/bin/git.exe\" push --no-verify"'
+run deny PowerShell 'pwsh -c "git commit -m `"fix #12`"; git push --no-verify"'
+run allow Bash 'bash -c "git commit -m \"fix #12: git push\" && git status"'
 # gh api の宛先や、作るリポジトリの名前がコマンドの名前で終わっていても、宛先を見失わない
 for c in 'gh api -X PUT "repos/o/r/contents/bin/script" -f message=m' 'gh api -X PUT "repos/o/r/contents/git" -f message=m' \
          'gh api -X PUT "/repos/o/r/contents/my dir/bash" -f message=m' \
