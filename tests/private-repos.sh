@@ -131,7 +131,11 @@ term allow "gh pr view 3 --repo noxitro/secret-repo"
 # 宛先は、新しいタブなら cwd、使い回すタブなら分からない (公開として扱い、相対パスの本文は止める)
 term allow "gh pr create --title t --body 'see noxitro/solo'" "$(native "$T/private")"
 term deny "gh pr create --title t --body 'see noxitro/solo'" "" c1
-term deny "gh pr create --title t --body-file clean.md" "" c1
+for f in clean.md ../../../README.md; do
+  term deny "gh pr create --title t --body-file $f" "" c1
+done
+term deny "cd docs; gh pr create --title t --body-file clean.md" "" c1
+GH_REPO=noxitro/secret-repo term deny "gh pr create --title t --body 'see noxitro/solo'" "" c1
 term allow "gh pr create --title t --body-file $C" "" c1
 # 2 回目のレビューの指摘: 全文で照合する (引用符の数・変数・here-string・< ・{ } に左右されない)
 run deny Bash "gh api repos/{owner}/{repo}/issues/1/comments -f body='secret-repo'"

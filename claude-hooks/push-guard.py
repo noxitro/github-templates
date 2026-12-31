@@ -64,6 +64,12 @@ def runs_string(word):
     return is_shell(word) or base(word) in ("su", "script")
 
 
+def is_command_path(text):
+    # 空白を含むパスで書いた git・gh・シェル ("C:\Program Files\Git\bin\bash.exe")。gh とシェルは、題名などの文が
+    # /bash で終わるだけのものを取り違えないよう、絶対パスに限る (/repos/ で始まるのは gh api の宛先)。
+    return is_git(text) or bool((is_gh(text) or runs_string(text)) and re.match(r"(?!/repos/)([A-Za-z]:|~)?[\\/]", text))
+
+
 SEP = r"[;&|(){}\n`!]|\$\("
 ESC = "`" if ps else "\\"
 COMMENT_AFTER = ("", " ", "\t", "\n", ";", "&", "|", "(", ")")
@@ -113,18 +119,16 @@ def lex(text, i=0, stop=False):
             buf.append("Q")
             return
         side.extend(code)
-        if (is_git(literal) or is_gh(literal) or runs_string(literal)) and not code:
-            # 空白を含むパスで書いたコマンド (& "C:\Program Files\Git\bin\bash.exe" -c "...") も、名前だけを残して見分ける。
-            buf.append("git" if is_git(literal) else base(literal))
-        elif literal == "" or code or re.search(r"\s", literal):
-            # gh api の宛先 ("repos/$(...)/contents/a b.txt") は、/contents/・/git/ が見えるよう 1 語の形で残す
-            # (区切りやコメントになる文字は _ に変える)。それ以外のメッセージや本文は印 Q にする。
-            if re.search(r"/(contents|git)/", literal):
-                buf.append(re.sub(r"[^\w./{}:@~^+=-]", "_", literal))
+        if literal == "" or code or re.search(r"\s", literal):
+            # gh api の宛先 ("repos/$(...)/contents/a b.txt") と、空白を含むパスで書いたコマンドは、/contents/・/git/ や
+            # コマンドの名前が見えるよう 1 語の形で残す (区切りやコメントになる文字は _ に変える)。
+            # それ以外のメッセージや本文は印 Q にする。
+            if re.search(r"/(contents|git)/", literal) or (not code and is_command_path(literal)):
+                buf.append(re.sub(r"[^\w./{}:@~^+=-]", "_", literal.replace("\\", "/")))
             else:
                 buf.append("Q")
         else:
-            buf.append(literal)
+            buf.append(re.sub(r"[<>]", "_", literal))  # 引用符の中の < と > はリダイレクトではない
 
     def dquote(j):
         # j は開きの " の次。閉じの " の次の位置と、(中身そのまま, 地の文, 置換の中身) を返す。閉じが無ければ None。
@@ -132,7 +136,13 @@ def lex(text, i=0, stop=False):
         while j < n:
             ch = text[j]
             if ch == ESC:
-                lit.append(text[j + 1:j + 2])
+                nxt = text[j + 1:j + 2]
+                # bash の二重引用符の中の \ は、$ ` " \ と改行の前でだけ打ち消しになる。ほか ("C:\Program Files") では文字のまま。
+                if not ps and nxt not in ("$", "`", '"', "\\", "\n"):
+                    lit.append(ch)
+                    j += 1
+                    continue
+                lit.append("" if nxt == "\n" and not ps else nxt)
                 j += 2
                 continue
             if ch == '"':
@@ -265,7 +275,21 @@ def lex(text, i=0, stop=False):
     return done(n)
 
 
-plain = lex(cmd)[0]
+# push>log.txt のように空白なしで続けたリダイレクトは、前の語と分ける (2> の 2 は番号なので分けない)。
+plain = re.sub(r"(?<=[^\s<>])(?<!\s\d)(?=[<>])", " ", lex(cmd)[0])
+
+
+def words_of(seg):
+    """区切りの中の語。リダイレクト (> log、2>/dev/null、<<H) は、git >log push のように途中にも書けるので除く。"""
+    words, skip = [], False
+    for w in seg.split():
+        if skip:
+            skip = False
+        elif re.match(r"\d?[<>]", w):
+            skip = bool(re.fullmatch(r"\d?[<>]+", w))  # 後ろに空白があれば、次の語がファイル
+        else:
+            words.append(w)
+    return words
 
 # gh api でのファイル・コミットの書き込み (git のフックを通らない)。引用符の中 (本文) は lex が落としている。
 # 見るのは宛先 (最初の、オプションでもその値でもない語) で、-X GET と明示した読み取りは通す。
@@ -436,7 +460,7 @@ def ask_lines(dst, kind, src, expect, remote):
 
 
 for seg in re.split(r"[;&|()\n`]|\$\(", plain):
-    words = seg.split()
+    words = words_of(seg)
     for k, w in enumerate(words):
         if is_gh(w) and words[k + 1:k + 2] == ["api"] and gh_api_writes(words[k + 2:]):
             out("deny", "gh api でのファイル・コミットの書き込みは pre-push を通らない。")
@@ -465,7 +489,7 @@ def first_arg(args, with_arg):
 pushing = False
 inner = []  # 内部で git push するもの: (区切りの中の位置, 種類, push 先の指定)
 for seg in re.split(SEP, plain):
-    words = seg.split()
+    words = words_of(seg)
     for k, w in enumerate(words):
         # gh repo create --push は内部で git push する。push 先は <owner>/<name> と書いたときだけ分かる。
         # new は create の別名。
@@ -478,8 +502,7 @@ for seg in re.split(SEP, plain):
         i = k + 1
         while i < len(words) and words[i].startswith("-"):
             i += 2 if words[i] in GLOBAL_WITH_ARG else 1
-        # git push>log のように、リダイレクトを空白なしで続けたものも push と読む。
-        sub = re.split("[<>]", words[i])[0] if i < len(words) else ""
+        sub = words[i] if i < len(words) else ""
         if sub == "send-pack":
             out("deny", "git send-pack は pre-push を通らない。")
         if sub == "lfs" and words[i + 1:i + 2] == ["push"]:

@@ -173,9 +173,33 @@ for t in PowerShell "$TERM_TOOL"; do
 done
 run deny Bash "'/c/Program Files/Git/bin/bash.exe' -lc 'git push --no-verify origin main'"
 run allow Bash "'/c/Program Files/Git/bin/bash.exe' -lc 'git status'"
-run allow Bash 'git commit -m "run it with bash -c before git push"'
+# Bash の二重引用符の中の \ も、パスの区切りとして残す
+for c in '"C:\Program Files\Git\bin\bash.exe" -c "git push --no-verify origin main"' \
+         '"C:\Program Files\Git\cmd\git.exe" push --no-verify' '"C:\Git\bin\git.exe" push --no-verify' \
+         '"C:\Program Files\GitHub CLI\gh.exe" api -X PUT repos/o/r/contents/a.txt -f message=m'; do
+  run deny Bash "$c"
+done
+# gh api の宛先や、作るリポジトリの名前がコマンドの名前で終わっていても、宛先を見失わない
+for c in 'gh api -X PUT "repos/o/r/contents/bin/script" -f message=m' 'gh api -X PUT "repos/o/r/contents/git" -f message=m' \
+         'gh api -X PUT "/repos/o/r/contents/my dir/bash" -f message=m' \
+         'gh api -X PATCH "repos/o/r/git/refs/heads/work/gh" -f sha=abc' \
+         'gh repo create "someone-else/gh" --source=. --public --push'; do
+  run deny Bash "$c"; run deny PowerShell "$c"
+done
+# 題名やメッセージが /bash などで終わるだけのものは、シェルとみなさない
+for c in "$(printf 'gh pr create --body-file - --title "push-guard: support pwsh/bash" <<EOF\ngit push --no-verify\nEOF')" \
+         "$(printf 'git commit -F - -m "Use pwsh/bash" <<EOF\ngit push --no-verify\nEOF')" \
+         'grep -e "#! /bin/sh" -c "git push" x' 'git commit -m "run it with bash -c before git push"'; do
+  run allow Bash "$c"
+done
 # リダイレクトを空白なしで続けたものと、gh repo create の別名
 run deny Bash "git push>log.txt"
+run deny Bash "git >log.txt push"
+run deny Bash "git -C a>log.txt push"
+run deny Bash 'git -c "user.name=A<b>" push --no-verify'
+run deny Bash "gh repo create someone-else/foo --source=. --public --push>log.txt"
+run allow Bash "gh repo create foo --source=. --public --push>log.txt"
+run allow Bash "git status 2>&1"
 run deny Bash "gh repo new someone-else/foo --source=. --public --push"
 
 # + で始まる refspec は --force と同じ。git lfs push と、シェルへパイプしたヒアドキュメントの中の push も止める

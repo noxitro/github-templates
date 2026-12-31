@@ -278,6 +278,8 @@ def base(word):
 
 
 def origin_slug(wd):
+    if wd is None:
+        return ""
     try:
         r = subprocess.run(["git", "-C", wd, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -286,6 +288,7 @@ def origin_slug(wd):
 
 
 def local_path(p, wd):
+    """p の絶対パス。wd (作業ディレクトリ) が分からない (None) ときの相対パスは None。"""
     p = os.path.expanduser(p)
     if os.name == "nt" and p.startswith("/"):
         # Git Bash のパス (/tmp/x、/c/x) は、Windows の Python が読める形に cygpath で直す。
@@ -298,7 +301,9 @@ def local_path(p, wd):
         m = re.match(r"^/([A-Za-z])/(.*)$", p)
         if m:
             return f"{m.group(1)}:/{m.group(2)}"
-    return p if os.path.isabs(p) else os.path.join(wd, p)
+    if os.path.isabs(p):
+        return p
+    return None if wd is None else os.path.join(wd, p)
 
 
 def opt_values(args, names):
@@ -407,10 +412,9 @@ def require_templates(slug):
         deny(r.stderr.strip() or "公開に切り替える前の雛形の確認に失敗した。")
 
 
-def check_bash(cmd, ps, wd):
-    """(宛先, 文章) のリスト。文章はコマンドの全文と、渡した本文のファイル。"""
+def check_bash(cmd, ps, wd, env_repo):
+    """(宛先, 文章) のリスト。文章はコマンドの全文と、渡した本文のファイル。wd は、分からなければ None。"""
     lx = lex(cmd, ps)
-    env_repo = os.environ.get("GH_REPO", "")
     stack = []  # 括弧 (サブシェル) と pushd で戻す作業ディレクトリ
     last_depth = 0
     targets, files = [], []
@@ -480,8 +484,11 @@ def check_bash(cmd, ps, wd):
     for f, fwd in files + [(f, wd) for f in lx.inputs]:
         if f in lx.redirects:
             continue  # 同じコマンドの中で書き出すファイル。書き出す中身はコマンドの全文として見ている
+        path = local_path(f, fwd)
+        if path is None:
+            deny(f"gh に渡した本文のファイル ({f}) は、使い回す端末のタブの作業ディレクトリが分からず、読めない。絶対パスで渡す。")
         try:
-            texts.append(pathlib.Path(local_path(f, fwd)).read_text(encoding="utf-8", errors="replace"))
+            texts.append(pathlib.Path(path).read_text(encoding="utf-8", errors="replace"))
         except (OSError, ValueError):
             deny(f"gh に渡した本文のファイル ({f}) を読めず、非公開リポジトリの名前を検査できない。\n"
                  "  変数を使わない絶対パスか、作業ディレクトリからの相対パスで渡す。")
@@ -527,13 +534,13 @@ def main():
     wd = str(d.get("cwd") or ".")
     if tool in ("Bash", "PowerShell"):
         cmd = tin.get("command")
-        jobs = check_bash(cmd, tool == "PowerShell", wd) if isinstance(cmd, str) else []
+        jobs = check_bash(cmd, tool == "PowerShell", wd, os.environ.get("GH_REPO", "")) if isinstance(cmd, str) else []
     elif tool.startswith("mcp__") and tool.split("__")[-1] == "run_in_terminal":
-        # 端末のシェルは、Windows では PowerShell、ほかではログインシェル。使い回すタブ (tab_id) は作業フォルダが分からないので、
-        # 在りえない場所にしておく (宛先は公開として扱い、相対パスで渡した本文は読めないものとして止める)。
+        # 端末のシェルは、Windows では PowerShell、ほかではログインシェル。使い回すタブ (tab_id) は作業ディレクトリが分からないので、
+        # 宛先は公開として扱い、相対パスで渡した本文は止める。タブにはこのフックの環境変数が渡らないので、GH_REPO も見ない。
         cmd = tin.get("command")
-        wd = os.path.join(os.path.abspath(__file__), "unknown") if tin.get("tab_id") else local_path(str(tin.get("cwd") or ""), wd)
-        jobs = check_bash(cmd, sys.platform in ("win32", "cygwin", "msys"), wd) if isinstance(cmd, str) else []
+        wd = None if tin.get("tab_id") else local_path(str(tin.get("cwd") or ""), wd)
+        jobs = check_bash(cmd, sys.platform in ("win32", "cygwin", "msys"), wd, "") if isinstance(cmd, str) else []
     elif tool.startswith("mcp__"):
         jobs = check_mcp(tool, tin)
     else:
