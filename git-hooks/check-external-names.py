@@ -294,7 +294,7 @@ def iter_blobs(pairs: list[tuple[str, str]]) -> Iterator[tuple[str, bytes]]:
     def feed() -> None:
         try:
             for _, obj in pairs:
-                proc.stdin.write(obj.encode("utf-8") + b"\n")
+                proc.stdin.write(obj.encode("utf-8", "surrogateescape") + b"\n")
         except BrokenPipeError:
             pass  # git が先に終わった。読み側で途切れとして扱う
         finally:
@@ -344,8 +344,9 @@ def iter_blobs(pairs: list[tuple[str, str]]) -> Iterator[tuple[str, bytes]]:
 def cmd_blobs(names: Checks) -> int:
     pairs = []
     # git の出すパスは UTF-8。既定の文字コード (日本語の Windows では cp932) で読むと、日本語の名前が別の名前になり、
-    # オブジェクトが見つからずに止まる。
-    for line in sys.stdin.buffer.read().decode("utf-8").splitlines():
+    # オブジェクトが見つからずに止まる。UTF-8 でない名前も、元のバイト列に戻せる形で読んで検査する。
+    # splitlines() は U+2028 などでも切るので使わない (名前の途中で切れて、別のファイルを見てしまう)。
+    for line in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\n"):
         path, sep, obj = line.partition("\t")
         if sep and path and not any(path == s or path.endswith("/" + s) for s in SELF_SUFFIXES):
             pairs.append((path, obj))
