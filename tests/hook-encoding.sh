@@ -78,9 +78,9 @@ add_raw 'docs/\346\227\245\346\234\254.md' safe
 git commit -qm names
 run 0 "Japanese and non-UTF-8 names can be pushed" "" pre_push
 add_raw '\223\372\226\173.txt' zorblax
-run 1 "a file whose name is not UTF-8 is scanned" "[PRIVATE-TERM]" "$SH" "$ROOT/git-hooks/pre-commit"
+run 1 "a file whose name is not UTF-8 is scanned" '[PRIVATE-TERM] \udc93\udcfa\udc96{.txt:1' "$SH" "$ROOT/git-hooks/pre-commit"
 git commit -qm hit
-run 1 "a file whose name is not UTF-8 is scanned on push" "[PRIVATE-TERM]" pre_push
+run 1 "a file whose name is not UTF-8 is scanned on push" '[PRIVATE-TERM] \udc93\udcfa\udc96{.txt:1' pre_push
 git reset -q --hard "$base"
 
 # 名前に U+2028 (行の区切りの文字) が入っていても、手前で切った名前の別のファイルを代わりに見ない。
