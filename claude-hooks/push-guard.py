@@ -22,18 +22,23 @@ def out(*lines):
     sys.exit(0)
 
 
+# 端末にコマンドを打つ MCP のツール (Claude デスクトップアプリの mcp__terminal__run_in_terminal)。コマンドは Bash・PowerShell と
+# 同じに読み、push は形によらず止める (理由は下の if term)。サーバー名は変わりうるので、ツールの名前だけで見る。
+term = tool.startswith("mcp__") and tool.split("__")[-1] == "run_in_terminal"
+
 # MCP: GitHub の API でファイルやコミットを直接書くツール。名前だけで GitHub のものと分かるものはどのサーバーでも止め、
 # ほかのサーバーにもありうる名前 (delete_file / update_file) は、サーバー名に github を含むときだけ止める。
-if tool.startswith("mcp__"):
+if tool.startswith("mcp__") and not term:
     parts = tool.split("__")
     server, name = (parts[1] if len(parts) > 2 else ""), parts[-1]
     if (re.search(r"push_files|create_or_update_file|create_commit|commit_files", name, re.I)
             or ("github" in server.lower() and re.search(r"delete_file|update_file", name, re.I))):
         out("deny", f"{tool} は GitHub の API でファイルやコミットを直接書くので、pre-push の検査を通らない。")
     out("allow")
-if tool not in ("Bash", "PowerShell"):
+if tool not in ("Bash", "PowerShell") and not term:
     out("allow")
-ps = tool == "PowerShell"
+# 端末のシェルは、Windows では PowerShell、ほかではログインシェル (bash や zsh)。
+ps = tool == "PowerShell" or (term and sys.platform in ("win32", "cygwin", "msys"))
 
 
 def base(word):
@@ -45,6 +50,10 @@ def is_git(word):
     return base(word) in ("git", "git.exe")
 
 
+def is_gh(word):
+    return base(word) in ("gh", "gh.exe")
+
+
 def is_shell(word):
     b = base(word)
     return (b[:-4] if b.endswith(".exe") else b) in ("bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd")
@@ -53,6 +62,14 @@ def is_shell(word):
 def runs_string(word):
     # -c の後ろの文字列をシェルで実行するもの (シェルそのものと、su -c・script -c)。
     return is_shell(word) or base(word) in ("su", "script")
+
+
+def is_command_path(text):
+    # 空白を含むパスで書いた git・gh・シェル ("C:\Program Files\Git\bin\bash.exe")。gh とシェルは、題名などの文が
+    # /bash で終わるだけのものを取り違えないよう、絶対パスか変数 ($env:ProgramFiles、$HOME) で始まるものに限る
+    # (/repos/ で始まるのは gh api の宛先)。
+    root = r"(?!/repos/)([A-Za-z]:|~|\$\{[^}]*\}|\$([Ee][Nn][Vv]:)?\w+)?[\\/]"
+    return is_git(text) or bool((is_gh(text) or runs_string(text)) and re.match(root, text))
 
 
 SEP = r"[;&|(){}\n`!]|\$\("
@@ -98,23 +115,27 @@ def lex(text, i=0, stop=False):
             words = words[:-1]
         prev = words[-1].lower() if words else ""
         runs = (prev in ("eval", "invoke-expression", "iex")
-                or (re.fullmatch(r"-[a-z]*c|/c|/k|-command", prev) and any(runs_string(w) for w in words[:-1])))
+                or (re.fullmatch(r"-[a-z]*c|//?[ck]|-command", prev) and any(runs_string(w) for w in words[:-1])))
         if runs:
+            # 中のシェルが受け取るのは、\" などの打ち消しを外した文字列 (literal)。ただし、別の種類のシェルに渡すものは打ち消しの
+            # 書き方が違い、置換を含むものは literal に置換の中身が無い。どちらかの読み方で見つかれば止めるよう、両方で読む。
+            side.extend(code)
             side.append(lex(raw)[0])
+            if literal != raw:
+                side.append(lex(literal)[0])
             buf.append("Q")
             return
         side.extend(code)
-        if is_git(literal) and not code:
-            buf.append("git")
-        elif literal == "" or code or re.search(r"\s", literal):
-            # gh api の宛先 ("repos/$(...)/contents/a b.txt") は、/contents/・/git/ が見えるよう 1 語の形で残す
-            # (区切りやコメントになる文字は _ に変える)。それ以外のメッセージや本文は印 Q にする。
-            if re.search(r"/(contents|git)/", literal):
-                buf.append(re.sub(r"[^\w./{}:@~^+=-]", "_", literal))
+        if literal == "" or code or re.search(r"\s", literal):
+            # gh api の宛先 ("repos/$(...)/contents/a b.txt") と、空白を含むパスで書いたコマンドは、/contents/・/git/ や
+            # コマンドの名前が見えるよう 1 語の形で残す (区切りやコメントになる文字は _ に変える)。
+            # それ以外のメッセージや本文は印 Q にする。
+            if re.search(r"/(contents|git)/", literal) or (not code and is_command_path(literal)):
+                buf.append(re.sub(r"[^\w./{}:@~^+=-]", "_", literal.replace("\\", "/")))
             else:
                 buf.append("Q")
         else:
-            buf.append(literal)
+            buf.append(re.sub(r"[<>]", "_", literal))  # 引用符の中の < と > はリダイレクトではない
 
     def dquote(j):
         # j は開きの " の次。閉じの " の次の位置と、(中身そのまま, 地の文, 置換の中身) を返す。閉じが無ければ None。
@@ -122,7 +143,13 @@ def lex(text, i=0, stop=False):
         while j < n:
             ch = text[j]
             if ch == ESC:
-                lit.append(text[j + 1:j + 2])
+                nxt = text[j + 1:j + 2]
+                # bash の二重引用符の中の \ は、$ ` " \ と改行の前でだけ打ち消しになる。ほか ("C:\Program Files") では文字のまま。
+                if not ps and nxt not in ("$", "`", '"', "\\", "\n"):
+                    lit.append(ch)
+                    j += 1
+                    continue
+                lit.append("" if nxt == "\n" and not ps else nxt)
                 j += 2
                 continue
             if ch == '"':
@@ -134,12 +161,14 @@ def lex(text, i=0, stop=False):
             if text.startswith("$(", j) and not text.startswith("$((", j):
                 inner, j = lex(text, j + 2, True)
                 code.append(inner)
+                lit.append("Q")  # 置換の結果の代わりの印。空にすると、git -C $(pwd) push の -C が push を値として取る
                 continue
             if not ps and ch == "`":
                 e = j + 1
                 while e < n and text[e] != "`":
                     e += 2 if text[e] == "\\" else 1
                 code.append(lex(text[j + 1:e])[0])
+                lit.append("Q")
                 j = e + 1
                 continue
             lit.append(ch)
@@ -238,11 +267,19 @@ def lex(text, i=0, stop=False):
                 i = j + 1
                 continue
         if c == "'":
+            # bash の '\'' と PowerShell の '' は、引用符の中に ' を入れる書き方なので、続きも同じ文字列として読む。
+            quote = "''" if ps else "'\\''"
             j = text.find("'", i + 1)
-            if j >= 0:
-                body = text[i + 1:j]
-                emit(body, body, [])
-                i = j + 1
+            end, parts = j, [text[i + 1:j]]
+            while j >= 0 and text.startswith(quote, j):
+                k = j + len(quote)
+                j = text.find("'", k)
+                if j >= 0:
+                    end = j
+                    parts.append(text[k:j])
+            if end >= 0:
+                emit(parts[0], "'".join(parts), [])
+                i = end + 1
                 continue
         if c == '"':
             r = dquote(i + 1)
@@ -255,7 +292,21 @@ def lex(text, i=0, stop=False):
     return done(n)
 
 
-plain = lex(cmd)[0]
+# push>log.txt のように空白なしで続けたリダイレクトは、前の語と分ける (2> の 2 は番号なので分けない)。
+plain = re.sub(r"(?<=[^\s<>])(?<!\s\d)(?=[<>])", " ", lex(cmd)[0])
+
+
+def words_of(seg):
+    """区切りの中の語。リダイレクト (> log、2>/dev/null、<<H) は、git >log push のように途中にも書けるので除く。"""
+    words, skip = [], False
+    for w in seg.split():
+        if skip:
+            skip = False
+        elif re.match(r"\d?[<>]", w):
+            skip = bool(re.fullmatch(r"\d?[<>]+", w))  # 後ろに空白があれば、次の語がファイル
+        else:
+            words.append(w)
+    return words
 
 # gh api でのファイル・コミットの書き込み (git のフックを通らない)。引用符の中 (本文) は lex が落としている。
 # 見るのは宛先 (最初の、オプションでもその値でもない語) で、-X GET と明示した読み取りは通す。
@@ -426,9 +477,9 @@ def ask_lines(dst, kind, src, expect, remote):
 
 
 for seg in re.split(r"[;&|()\n`]|\$\(", plain):
-    words = seg.split()
+    words = words_of(seg)
     for k, w in enumerate(words):
-        if base(w) in ("gh", "gh.exe") and words[k + 1:k + 2] == ["api"] and gh_api_writes(words[k + 2:]):
+        if is_gh(w) and words[k + 1:k + 2] == ["api"] and gh_api_writes(words[k + 2:]):
             out("deny", "gh api でのファイル・コミットの書き込みは pre-push を通らない。")
 
 # コマンドの区切りで分け、区切りの中のどこかに git があれば、その後ろのサブコマンドを見る
@@ -455,10 +506,11 @@ def first_arg(args, with_arg):
 pushing = False
 inner = []  # 内部で git push するもの: (区切りの中の位置, 種類, push 先の指定)
 for seg in re.split(SEP, plain):
-    words = seg.split()
+    words = words_of(seg)
     for k, w in enumerate(words):
         # gh repo create --push は内部で git push する。push 先は <owner>/<name> と書いたときだけ分かる。
-        if (base(w) in ("gh", "gh.exe") and words[k + 1:k + 3] == ["repo", "create"]
+        # new は create の別名。
+        if (is_gh(w) and words[k + 1:k + 3] in (["repo", "create"], ["repo", "new"])
                 and any(x == "--push" or x.startswith("--push=") for x in words[k + 3:])):
             name, _ = first_arg(words[k + 3:], GH_CREATE_WITH_ARG)
             inner.append((k, "gh", name if "/" in name else ""))
@@ -483,6 +535,10 @@ for seg in re.split(SEP, plain):
             repo = first_arg(rest[p + 1:], SUBTREE_WITH_ARG)[0] if verb == "push" else ""
             inner.append((k, "subtree", repo))
 
+if term and (pushing or inner):
+    # 端末のタブには Claude Code の環境変数 (settings.json の env など) が渡らず、使い回すタブは作業フォルダも分からない。
+    # このフックで確かめる設定・場所と、実際に push するときのものがずれうるので、確かめられるツールで打たせる。
+    out("deny", f"端末のタブで打つ push は、共通の pre-push を通るかを確かめられない。Bash か PowerShell のツールで打つ: {cmd.strip()}")
 if pushing:
     # 決まった形かを見る。空白の連続は 1 つに、空白を含まない引用符は外してから比べる
     # (git push origin "work/x" は通す。"--no-verify" のように囲んでも形に合わないので止まる)。

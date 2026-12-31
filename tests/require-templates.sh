@@ -182,6 +182,8 @@ FAKE_ABSENT=f1 guard deny "gh repo edit --visibility=public"
 FAKE_ABSENT=f1 guard deny "gh api -X PATCH repos/noxitro/example -f visibility=public"
 FAKE_ABSENT=f1 guard deny "gh api -X PATCH repos/noxitro/example -F private=false"
 FAKE_ABSENT=f1 guard deny "gh repo edit noxitro/example --visibility public" PowerShell
+FAKE_ABSENT=f1 guard deny "gh repo edit noxitro/example --visibility public" mcp__terminal__run_in_terminal
+guard allow "$edit" mcp__terminal__run_in_terminal
 FAKE_ABSENT=f1 guard allow "gh repo edit noxitro/example --visibility private"
 FAKE_ABSENT=f1 guard allow "gh repo edit noxitro/example --description public"
 FAKE_ABSENT=f1 guard allow "gh repo edit someone/example --visibility public"

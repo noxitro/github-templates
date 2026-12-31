@@ -23,6 +23,9 @@
 #   push 先の所有者 : pre-push は所有者が OWNER でない push 先を検査しない (enabled.sh)。このリポジトリ (origin) が
 #       OWNER のものなのに、ほかの所有者の URL やリモートへ push するものは止める (nox.hooks = true なら検査されるので通す)。
 #       origin があり、origin も push 先も OWNER のものでなければ (このリポジトリを clone した人の push)、何も確かめずに通す。
+#   端末にコマンドを打つ MCP のツール (Claude デスクトップアプリの run_in_terminal) : git push と、内部で git push するものは、
+#       形によらず止める。端末のタブにはこのフックと同じ環境変数が渡らず、使い回すタブは作業フォルダも分からないので、
+#       ここで確かめる設定と実際に push するときの設定がずれうる。Bash か PowerShell のツールで打たせる。
 #   MCP の GitHub ツールのうちファイルやコミットを書くもの (push_files など) : 常に止める。
 #
 # push かどうかは、引用符・コメント・ヒアドキュメントの中 (コミットメッセージや PR の本文) を除いて、git の後の最初の語

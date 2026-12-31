@@ -139,7 +139,7 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 | 経路 | push の前の検査 | 扱い |
 |---|---|---|
 | 手元の git (`git push`、内部で git push する `gh pr create` など) | pre-push が走る | 共通のフックを入れておく (下の「手元で有効にする」) |
-| Claude Code (手元・web) | pre-push が走る | 雛形の `.claude/` を置く。`push-guard.sh` が、Bash と PowerShell のツールからの push のうち、フックの入っていない環境からのもの・`--no-verify`・決まった形でないもの・所有者の違う push 先へのものと、API での書き込みを止める。内部で git push する `gh repo create --push` と `git subtree push` も、単独の 1 行であることとフックの入った環境かを確かめる |
+| Claude Code (手元・web) | pre-push が走る | 雛形の `.claude/` を置く。`push-guard.sh` が、Bash と PowerShell のツールからの push のうち、フックの入っていない環境からのもの・`--no-verify`・決まった形でないもの・所有者の違う push 先へのものと、API での書き込みを止める。内部で git push する `gh repo create --push` と `git subtree push` も、単独の 1 行であることとフックの入った環境かを確かめる。デスクトップアプリの端末のツールで打つ push は、形によらず止める |
 | Claude (Actions、`claude-agent.yml`) | ランナーにフックが無く、action 自身の commit ではフックを切る | push させない (トークンの Contents を Read にし、git push も禁止) |
 | Copilot coding agent (クラウド) | フックが走るか確かめていない | 公開リポジトリには割り当てない |
 | ブラウザでの編集、Contents / Git Data API、`gh api`、MCP の GitHub ツール | 走らない | 使わない。エージェントからは `push-guard.sh` が止める |
@@ -147,7 +147,12 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
 | PR・Issue の本文とコメント、Release、Gist | push ではない | git のフックの対象外。エージェントが `gh` と MCP の GitHub ツールで書くものは、`push-guard.sh` が非公開リポジトリの名前だけを見る (下の「非公開リポジトリの名前」)。それ以外は書く前に人が確かめる |
 
 `push-guard.sh` と `permissions.deny` は事故を防ぐためのもので、わざと抜けようとするエージェントへの境界ではない
-(たとえばスクリプトに書いてから実行する push、git の alias、変数に入れてから `eval` するコマンド、GraphQL でのコミットは見ていない)。
+(たとえばスクリプトに書いてから実行する push、git の alias、変数に入れてから `eval` するコマンド、GraphQL でのコミット、
+別のコマンドに渡して実行させる push (`git submodule foreach 'git push'`、`Start-Process git`、`ssh <host> "git push"`)、
+囲まない置換や波かっこの変数を途中に含む push と `gh` の書き込み
+(`git -C $(pwd) push`、`git -C ${DIR} push`、`gh repo create me/$(basename $PWD) --source . --push`) は見ていない)。
+`bash -c "..."` のようにシェルに渡す文字列の中も見るが、引用符のつなぎ方や、別の種類のシェルに渡すときの書き方によっては見落とす。
+逆に、その中のメッセージに書いた `git push` で止まることもある (文字列に入れずに、そのまま実行すればよい)。
 
 - **push の形**: 単独の 1 行の `git push` で、オプションは `-u` / `--set-upstream` / `--force-with-lease[=<ref>[:<SHA>]]` / `--delete` / `-d` /
   `--tags` / `--follow-tags` だけ (ブランチとの順番は問わない。`git push origin --delete work/old` も通る)。
@@ -185,6 +190,12 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
   二重引用符の中は、コマンド置換 (`$(...)` と `` `...` ``) の中だけをコマンドとして読み、地の文はメッセージとして扱う
   (`git commit -m "$(cat <<'EOF' ... EOF)"` の本文に push や `"` があっても止めない)。
   終わりの行が見つからないヒアドキュメントは、本文とみなさずに読む。PowerShell では `` ` `` を打ち消しの文字として扱う (`\` は普通の文字)。
+- **端末のツール**: Claude デスクトップアプリの端末パネルにコマンドを打つツール (`mcp__terminal__run_in_terminal`) では、`git push` と、
+  内部で git push する `gh repo create --push`・`git subtree push` を、形によらず止める。Bash か PowerShell のツールで打ち直させ、そちらで上の検査をする。
+  端末のタブには `settings.json` の `env` が渡らず (v20.3155.2 のアプリで確かめた)、使い回すタブは作業フォルダも分からないので、
+  フックで確かめた設定・場所と、実際に push するときのものがずれうるため。人が端末に自分で打つ push は止めない。
+  上の「常に止めるもの」と、`gh` で書く文章・公開への切り替えの検査 (`name-guard.py`) は、Bash・PowerShell と同じに働く。
+  ツールの名前が `run_in_terminal` なら、どのサーバーのものでも同じに扱う。シェルは、Windows では PowerShell、ほかでは bash として読む。
 - **MCP**: `push_files` / `create_or_update_file` / `create_commit` / `commit_files` はどのサーバーのものでも止める。
   ほかのサーバーにもある名前の `delete_file` / `update_file` は、サーバー名に `github` を含むときだけ止める
   (サーバー名が ID になっている GitHub の接続では、この 2 つは止まらない)。
@@ -228,12 +239,15 @@ GitHub Secret Protection が要る。いずれにしても、個人メールや�
   `release` / `gist` / `label` の create・edit、`repo` の create・edit、`gh api` の書き込み。パスで書いた gh も含む。
   照合するのは、そのようなコマンドの全文 (変数への代入・ヒアドキュメント・here-string を含む) と、
   `--body-file` / `--notes-file` / `-F` / `--input` / `@<ファイル>` / gist のファイル / `<` で渡した本文。
+  Bash・PowerShell のほか、デスクトップアプリの端末のツールで打つ gh も見る。
   MCP の GitHub ツールのうち書くもの (`create_*` / `update_*` / `add_*` / `*_write` など))。
   本文のファイルを読めない (変数入りのパスなど) ときは、検査できないので止める。前のコマンドで変数に入れた本文、パイプで渡した本文、
   同じコマンドの中でプログラムが書き出す本文のファイルは見ない。全文で照合するので、同じコマンドの別の呼び出し
   (`gh pr view --repo <非公開>; gh pr create ...`) に名前があっても止まる (安全側。分けて実行する)。
   宛先が非公開リポジトリなら見ない。宛先は `--repo` / `-R`、`GH_REPO`、`gh api` の `repos/<owner>/<name>`、MCP の owner と repo、
-  どれも無ければ作業ディレクトリ (同じコマンドの中の `cd` を反映する) の origin。
+  どれも無ければ作業ディレクトリ (同じコマンドの中の `cd` を反映する) の origin。端末のツールでは、
+  環境変数の `GH_REPO` はコマンドの中に書いたものだけを見る。使い回すタブは作業ディレクトリが分からないので、
+  宛先は公開として扱い、相対パスで渡した本文のファイルは読めないものとして止める。
   宛先は、引用符・コマンド置換・ヒアドキュメントを解釈して引数に分けてから決めるので、本文に書いた `--repo` を宛先と取り違えない。
   分からない宛先 (`gh api graphql`、gist など) は公開として扱う。
 - **照合**: `<owner>/<name>` の形 (URL の一部を含む) はどの名前でも見る。名前だけ (`foo-bar` など) は、区切り (`-` `_` `.`) を含む名前に限る。

@@ -132,6 +132,100 @@ run deny mcp__github__delete_file ""
 run allow mcp__filesystem__delete_file ""
 run allow mcp__drive__update_file ""
 
+# 端末にコマンドを打つ MCP のツール: push は、Bash・PowerShell なら通る形も、確認を求める形も止める (Bash か PowerShell で打たせる)
+TERM_TOOL=mcp__terminal__run_in_terminal
+for c in "git push origin work/x" "git push" "git push --force origin main" "git push --no-verify origin work/x" \
+         "git push --delete origin main" "git push --force-with-lease=main:0123abc origin main" \
+         "git status; git push origin work/x" "git add . && git push" "& 'C:/Program Files/Git/cmd/git.exe' push origin x" \
+         "git -C ../other push origin x" 'pwsh -NoProfile -Command "git push"' \
+         "gh repo create foo --public --source=. --push" "git subtree push --prefix=x origin main" \
+         "git send-pack origin x" "git lfs push origin main" "gh api -X PUT repos/o/r/contents/a.txt -f message=m"; do
+  run deny "$TERM_TOOL" "$c"
+done
+run deny mcp__other__run_in_terminal "git push origin work/x"
+for c in "git status" "git stash push -m wip" "git log --grep=push" 'git commit -m "wip: before git push"' \
+         'gh pr create --title x --body "after git push run ci"' "gh api repos/o/r/contents/a.txt" \
+         "npm run dev" "./scripts/push-assets.ps1"; do
+  run allow "$TERM_TOOL" "$c"
+done
+# コマンドの無い端末のツールは止めない
+run allow mcp__terminal__read_terminal ""
+# 端末のシェルは、Windows では PowerShell (\ は普通の文字)、ほかでは bash など (\" は引用符を閉じない)。それに合わせて読む
+case "$("$PY" -c 'import sys; print(sys.platform)' | tr -d '\r')" in win32 | cygwin | msys) exp_ps=deny ;; *) exp_ps=allow ;; esac
+run "$exp_ps" "$TERM_TOOL" 'Set-Location "E:\repo\"; git push origin main; Write-Host "done"'
+# どの OS で試しても両方の読み方を確かめる (判定の本体を、sys.platform を変えて直接動かす)
+as_os() { # as_os <期待する判定> <sys.platform> <コマンド>
+  got=$("$PY" -c 'import json,sys;print(json.dumps({"tool_name":sys.argv[1],"tool_input":{"command":sys.argv[2]},"cwd":"."}))' "$TERM_TOOL" "$3" |
+    "$PY" -c 'import runpy,sys; sys.platform=sys.argv[1]; runpy.run_path(sys.argv[2])' "$2" "$ROOT/claude-hooks/push-guard.py" | head -1)
+  if [ "$got" = "$1" ]; then printf 'ok   %-5s %-10s %s\n' "$got" "$2" "$3"
+  else printf 'FAIL %-5s %-10s (want %s) %s\n' "$got" "$2" "$1" "$3"; fails=$((fails + 1)); fi
+}
+as_os deny win32 'Set-Location "E:\repo\"; git push origin main; Write-Host "done"'
+as_os allow linux 'Set-Location "E:\repo\"; git push origin main; Write-Host "done"'
+# 空白を含むパスで書いた gh とシェルも、git と同じに見分ける
+for t in PowerShell "$TERM_TOOL"; do
+  for c in "& 'C:/Program Files/Git/bin/bash.exe' -lc 'git push --no-verify origin main'" \
+           "& 'C:/Program Files/PowerShell/7/pwsh.exe' -NoProfile -Command 'git push --no-verify'" \
+           "& 'C:/Program Files/GitHub CLI/gh.exe' api -X PUT repos/o/r/contents/a.txt -f message=m" \
+           "& 'C:/Program Files/GitHub CLI/gh.exe' repo create someone-else/foo --source . --public --push"; do
+    run deny "$t" "$c"
+  done
+done
+run deny Bash "'/c/Program Files/Git/bin/bash.exe' -lc 'git push --no-verify origin main'"
+run allow Bash "'/c/Program Files/Git/bin/bash.exe' -lc 'git status'"
+# Bash の二重引用符の中の \ も、パスの区切りとして残す
+for c in '"C:\Program Files\Git\bin\bash.exe" -c "git push --no-verify origin main"' \
+         '"C:\Program Files\Git\cmd\git.exe" push --no-verify' '"C:\Git\bin\git.exe" push --no-verify' \
+         '"C:\Program Files\GitHub CLI\gh.exe" api -X PUT repos/o/r/contents/a.txt -f message=m'; do
+  run deny Bash "$c"
+done
+# 変数で始まるパス
+for c in '& "$env:ProgramFiles\GitHub CLI\gh.exe" api -X PUT repos/o/r/contents/a.txt -f message=m' \
+         '& "${env:ProgramFiles(x86)}\My Git\bin\bash.exe" -c "git push --no-verify"' \
+         '& "$env:ProgramFiles\GitHub CLI\gh.exe" repo create someone-else/foo --source . --public --push'; do
+  run deny PowerShell "$c"; run deny "$TERM_TOOL" "$c"
+done
+run deny Bash '"$PROGRAMFILES/GitHub CLI/gh.exe" api -X PUT repos/o/r/contents/a.txt -f message=m'
+run deny Bash '"$HOME/my tools/bash" -c "git push --no-verify"'
+# シェルに渡す文字列の中の \" と #
+run deny Bash 'bash -c "git commit -m \"fix #12\" && git push --no-verify"'
+run deny Bash 'bash -c "\"/c/Program Files/Git/bin/git.exe\" push --no-verify"'
+run deny PowerShell 'pwsh -c "git commit -m `"fix #12`"; git push --no-verify"'
+run allow Bash 'bash -c "git commit -m \"fix #12: git push\" && git status"'
+# 置換を含むもの、別の種類のシェルに渡すもの、引用符の中に引用符を入れたもの
+run deny Bash 'bash -c "cd \"$(git rev-parse --show-toplevel)\" && git commit -m \"fix #12\" && git push --no-verify"'
+run deny Bash 'bash -c "git -C \"$(pwd)\" push --no-verify"'
+run deny Bash 'bash -c "git -C $(pwd) push --no-verify"'
+run allow Bash 'bash -c "git -C $(git rev-parse --show-toplevel) stash push -m wip"'
+run deny Bash 'powershell -Command "Set-Location \"E:\repo\\\"; git push --no-verify; Write-Host \"done\""'
+run deny Bash 'cmd //c "git push --no-verify"'
+run deny Bash "bash -c 'git commit -m '\\''wip'\\''; git push --no-verify'"
+run deny PowerShell "pwsh -c 'git commit -m ''wip''; git push --no-verify'"
+run allow Bash "git commit -m 'don'\\''t run git push here'"
+run allow PowerShell "git commit -m 'don''t run git push here'"
+# gh api の宛先や、作るリポジトリの名前がコマンドの名前で終わっていても、宛先を見失わない
+for c in 'gh api -X PUT "repos/o/r/contents/bin/script" -f message=m' 'gh api -X PUT "repos/o/r/contents/git" -f message=m' \
+         'gh api -X PUT "/repos/o/r/contents/my dir/bash" -f message=m' \
+         'gh api -X PATCH "repos/o/r/git/refs/heads/work/gh" -f sha=abc' \
+         'gh repo create "someone-else/gh" --source=. --public --push'; do
+  run deny Bash "$c"; run deny PowerShell "$c"
+done
+# 題名やメッセージが /bash などで終わるだけのものは、シェルとみなさない
+for c in "$(printf 'gh pr create --body-file - --title "push-guard: support pwsh/bash" <<EOF\ngit push --no-verify\nEOF')" \
+         "$(printf 'git commit -F - -m "Use pwsh/bash" <<EOF\ngit push --no-verify\nEOF')" \
+         'grep -e "#! /bin/sh" -c "git push" x' 'git commit -m "run it with bash -c before git push"'; do
+  run allow Bash "$c"
+done
+# リダイレクトを空白なしで続けたものと、gh repo create の別名
+run deny Bash "git push>log.txt"
+run deny Bash "git >log.txt push"
+run deny Bash "git -C a>log.txt push"
+run deny Bash 'git -c "user.name=A<b>" push --no-verify'
+run deny Bash "gh repo create someone-else/foo --source=. --public --push>log.txt"
+run allow Bash "gh repo create foo --source=. --public --push>log.txt"
+run allow Bash "git status 2>&1"
+run deny Bash "gh repo new someone-else/foo --source=. --public --push"
+
 # + で始まる refspec は --force と同じ。git lfs push と、シェルへパイプしたヒアドキュメントの中の push も止める
 run deny Bash "git push origin +main"
 run deny Bash "git push origin +HEAD:main"
