@@ -412,8 +412,14 @@ def require_templates(slug):
         deny(r.stderr.strip() or "公開に切り替える前の雛形の確認に失敗した。")
 
 
-def check_bash(cmd, ps, wd, env_repo):
-    """(宛先, 文章) のリスト。文章はコマンドの全文と、渡した本文のファイル。wd は、分からなければ None。"""
+def check_bash(cmd, ps, wd, env_repo=None):
+    """(宛先, 文章) のリスト。文章はコマンドの全文と、渡した本文のファイル。wd は、分からなければ None。
+
+    env_repo は環境変数の GH_REPO の代わり (省くと、このフックの環境のもの)。このリポジトリの外のフックも、
+    check_bash(cmd, ps, wd) の形で呼ぶので、引数を増やすときは省けるようにする。
+    """
+    if env_repo is None:
+        env_repo = os.environ.get("GH_REPO", "")
     lx = lex(cmd, ps)
     stack = []  # 括弧 (サブシェル) と pushd で戻す作業ディレクトリ
     last_depth = 0
@@ -534,7 +540,7 @@ def main():
     wd = str(d.get("cwd") or ".")
     if tool in ("Bash", "PowerShell"):
         cmd = tin.get("command")
-        jobs = check_bash(cmd, tool == "PowerShell", wd, os.environ.get("GH_REPO", "")) if isinstance(cmd, str) else []
+        jobs = check_bash(cmd, tool == "PowerShell", wd) if isinstance(cmd, str) else []
     elif tool.startswith("mcp__") and tool.split("__")[-1] == "run_in_terminal":
         # 端末のシェルは、Windows では PowerShell、ほかではログインシェル。使い回すタブ (tab_id) は作業ディレクトリが分からないので、
         # 宛先は公開として扱い、相対パスで渡した本文は止める。タブにはこのフックの環境変数が渡らないので、GH_REPO も見ない。
