@@ -100,6 +100,20 @@ for name in 'a\tb.md' 'a\nb.md' 'a\n' 'a\rb.md'; do
   hook "$name は止める" 1 "検査できない"
 done
 
+# 出力の途中で落ちる git。1 件目の名前の途中 (99 バイトの見出しと 3 文字) で切る。
+mkdir "$T/cut"
+cat > "$T/cut/git" <<SH
+#!/bin/sh
+case "\$*" in
+  "diff --cached --raw "*) "$(command -v git)" "\$@" | head -c 102; exit 137 ;;
+esac
+exec "$(command -v git)" "\$@"
+SH
+chmod +x "$T/cut/git"
+add aaaa.txt safe
+add bbbb.txt "$BAD"
+PATH="$T/cut:$PATH" hook "変更の一覧が途中で切れたときは止める" 1 "一覧を読めない"
+
 printf 'broken' > "$T/index"
 GIT_INDEX_FILE="$T/index" hook "変更の一覧を取れないときは止める" 1 "一覧を読めない"
 

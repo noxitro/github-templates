@@ -3,8 +3,8 @@
 # pre-commit と pre-push の両方から呼ばれる。
 #
 # 標準入力から "<path>\t<blob-ish>" を 1 行ずつ受け取る。blob-ish は
-# git cat-file にそのまま渡せる形 (pre-commit なら ":path"、pre-push なら
-# "<sha>:path" または object ID)。commit / tag のメタデータも検査できる。
+# git cat-file にそのまま渡せる形 (pre-commit・pre-push・CI は、どれも
+# オブジェクト ID を渡す)。commit / tag のメタデータも検査できる。
 # 検出したら理由を表示して終了コード 1 を返す。
 #
 # 初回 push では数千ファイルが流れてくるので、中身の検査は

@@ -37,8 +37,9 @@ fi
 # -z はパスの引用符付け (日本語などの 8 進エスケープ) を避けるため。read -d は bash 専用で、
 # Linux の sh (dash) では失敗して何も検査されずに通っていたので、tr で改行区切りに直して読む。
 # 1 件は「:<前のモード> <モード> <前の ID> <ID> <状態>」と名前の 2 行。この形でなければ (名前に改行がある、
-# git diff が失敗して代わりに ! を出した)、検査を抜けるものが出ないように止める。
-staged=$({ git diff --cached --raw --no-abbrev -z --no-renames --diff-filter=d || printf '!\0'; } | tr '\0' '\n' | {
+# git diff が失敗した)、検査を抜けるものが出ないように止める。失敗したときは ! を 2 つ足す。
+# 出力がどこで途切れていても、どちらかが 1 件の始まりに来て、形が合わなくなる。
+staged=$({ git diff --cached --raw --no-abbrev -z --no-renames --diff-filter=d || printf '\0!\0!\0'; } | tr '\0' '\n' | {
   LC_ALL=C   # UTF-8 でない名前でも、区切りを読み違えない
   breaks=$(printf '\t\r')
   while IFS=' ' read -r old mode _ oid _; do
