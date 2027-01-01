@@ -1,6 +1,6 @@
 #!/bin/sh
 # 公開リポジトリに出してはいけないものを検出する共通スキャナ。
-# pre-commit と pre-push の両方から呼ばれる。
+# pre-commit・pre-push と、CI (secret-scan.yml) から呼ばれる。
 #
 # 標準入力から "<path>\t<blob-ish>" を 1 行ずつ受け取る。blob-ish は
 # git cat-file にそのまま渡せる形 (pre-commit・pre-push・CI は、どれも
